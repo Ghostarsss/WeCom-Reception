@@ -24,6 +24,11 @@ int main() {
                 {"sender","customer"},{"time_stamp",1792131705000LL},{"content","群聊正文"}};
     assert(HandleHttp(hook+event.dump()).find("404")!=std::string::npos);
     bjx::path="/api/v1/bjx/test/msg";
+    for(auto notice:{R"({"success":true,"code":0,"message":"ok","data":{"active":true}})",
+                     R"({"sys":"ready"})",R"({"type":"api_call"})"}) {
+      assert(HandleHttp(hook+notice).find("\"ignored\":true")!=std::string::npos);
+    }
+    assert(bjx::rejected==0 && inbox::snapshot().empty());
     assert(HandleHttp(hook+event.dump()).find("\"duplicate\":false")!=std::string::npos);
     assert(HandleHttp(hook+event.dump()).find("\"duplicate\":true")!=std::string::npos);
     ui::filter=1;ui::draw(g,960,680);assert(ui::displayed.size()==1);
@@ -33,6 +38,13 @@ int main() {
     ui::filter=2;ui::draw(g,960,680);assert(ui::displayed.size()==1 && ui::displayed[0]->dump().find("sensitive")==std::string::npos);
     assert(HandleHttp(hook+"{\"encrypted\":true}").find("400")!=std::string::npos);
     assert(bjx::received==2 && bjx::rejected==1);inbox::clear();
+    event["type"]="100";event["msg_type"]="2";event["time_stamp"]="1792131705000";
+    event["content"]="你好";event["is_self_msg"]="1";
+    assert(HandleHttp(hook+event.dump()).find("\"duplicate\":false")!=std::string::npos);
+    assert(inbox::snapshot().front()->at("is_self")==true);
+    event.erase("user_id");assert(HandleHttp(hook+event.dump()).find("400")!=std::string::npos);
+    assert(HandleHttp(hook+"not-json").find("400")!=std::string::npos);
+    assert(bjx::rejected==3);inbox::clear();
   }
   Gdiplus::GdiplusShutdown(token);
   for(int i=0;i<503;++i){m["msg_id"]=std::to_string(i);json result;inbox::add(m,"local",result);}

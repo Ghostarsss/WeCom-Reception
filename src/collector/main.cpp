@@ -357,13 +357,20 @@ std::string HandleHttp(const std::string& request) {
   bool historyRequest=headers.rfind("GET /api/v1/messages/history HTTP/",0)==0;
   if(bjx::matches(headers)) {
     json result;
+    std::string reason=body.empty()?"请求体为空，检查是否使用 Content-Length":"不是有效的 UTF-8 JSON";
     try {
-      if(bjx::acceptEvent(json::parse(body),result)==200) {
+      auto event=json::parse(body);
+      if(bjx::acceptEvent(event,result,reason)==200) {
         result["success"]=true;
         return HttpResponse(200,result);
       }
     } catch(const json::exception&) {}
-    if(++bjx::rejected==1) Log("北极熊回调解析失败，请检查消息格式或加密设置");
+    ++bjx::rejected;
+    // Diagnostic labels are constant strings, never include payload data or URLs.
+    static std::mutex errorMutex;
+    static std::set<std::string> reported;
+    std::lock_guard<std::mutex> lock(errorMutex);
+    if(reported.insert(reason).second) Log("北极熊回调失败："+reason);
     return HttpResponse(400,{{"error","INVALID_BJX_EVENT"}});
   }
   if (!is_status && !is_send && !is_platform && !receive && !historyRequest)
