@@ -2,7 +2,13 @@
 // 采集端：检测并注入企业微信、管理 helper 的 IPC 管道、
 // 对 Java 后台提供 HTTP 接口（状态查询 / 发送消息），事件回调推送后台。
 
+#define NOMINMAX
 #include <winsock2.h>
+#include <bcrypt.h>
+#include <gdiplus.h>
+#include <algorithm>
+#include <deque>
+#include <charconv>
 #include <windows.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
@@ -46,40 +52,13 @@ std::mutex g_ack_mutex;
 std::condition_variable g_ack_cv;
 std::map<std::string, json> g_acks;
 
-HWND g_main_window = nullptr;
-HWND g_log_edit = nullptr;
-HWND g_status_label = nullptr;
-constexpr UINT WM_APP_LOG = WM_USER + 1;
-
-void Log(const std::string& msg) {
-  SYSTEMTIME st;
-  GetLocalTime(&st);
-  char line[8192];
-  snprintf(line, sizeof(line), "[%02d:%02d:%02d] %s", st.wHour, st.wMinute,
-           st.wSecond, msg.c_str());
-  printf("%s\n", line);
-  fflush(stdout);
-  if (g_main_window) {
-    auto* copy = new std::string(line);
-    PostMessageA(g_main_window, WM_APP_LOG, 0,
-                 reinterpret_cast<LPARAM>(copy));
-  }
-}
-
+#include "runtime.inc"
 std::string ExeDir() {
   char path[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, path, MAX_PATH);
   std::string p(path);
   auto pos = p.find_last_of("\\/");
   return pos == std::string::npos ? std::string(".") : p.substr(0, pos);
-}
-
-std::string RandomToken() {
-  char buf[64] = {};
-  snprintf(buf, sizeof(buf), "%lx%lx%lx", GetTickCount(),
-           static_cast<unsigned long>(GetCurrentProcessId()),
-           static_cast<unsigned long>(rand()));
-  return buf;
 }
 
 std::string FileVersion(const std::string& path) {
@@ -178,14 +157,13 @@ bool PipeSend(const json& j) {
 }
 
 // 把事件 POST 给后台（仅 http，内网部署足够；需要 https 时在后台侧加反代）
-void PostCallback(const json& event) {
-  if (g_cfg.callback_url.empty()) return;
+bool PostCallback(const json& event) {
+  bool delivered=false;
   // 解析 http://host:port/path
   std::string url = g_cfg.callback_url;
   const std::string prefix = "http://";
   if (url.rfind(prefix, 0) != 0) {
-    Log("callback: only http:// supported, skipped");
-    return;
+    return false;
   }
   std::string rest = url.substr(prefix.size());
   auto slash = rest.find('/');
@@ -204,7 +182,8 @@ void PostCallback(const json& event) {
   HINTERNET session = WinHttpOpen(L"WeComReception/0.1",
                                   WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr,
                                   nullptr, 0);
-  if (!session) return;
+  if (!session) return false;
+  WinHttpSetTimeouts(session,2000,2000,3000,3000);
   HINTERNET conn = WinHttpConnect(session, whost.c_str(),
                                   static_cast<INTERNET_PORT>(port), 0);
   if (conn) {
@@ -215,19 +194,25 @@ void PostCallback(const json& event) {
                             g_cfg.token + "\r\n";
       std::wstring wheaders(headers.begin(), headers.end());
       std::string body = event.dump();
-      WinHttpSendRequest(req, wheaders.c_str(),
+      DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER, status=0, size=sizeof(status);
+      delivered=WinHttpSetOption(req,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy)) &&
+          WinHttpSendRequest(req, wheaders.c_str(),
                          static_cast<DWORD>(wheaders.size()),
                          const_cast<char*>(body.data()),
                          static_cast<DWORD>(body.size()),
-                         static_cast<DWORD>(body.size()), 0);
-      WinHttpReceiveResponse(req, nullptr);
+                          static_cast<DWORD>(body.size()), 0) &&
+          WinHttpReceiveResponse(req, nullptr) &&
+          WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+                              nullptr,&status,&size,nullptr) && status>=200 && status<300;
       WinHttpCloseHandle(req);
     }
     WinHttpCloseHandle(conn);
   }
   WinHttpCloseHandle(session);
+  return delivered;
 }
 
+#include "callbacks.inc"
 void OnHelperEvent(const json& event) {
   std::string name = event.value("event", "");
   if (name == wecom::kEventHelperHello) {
@@ -255,8 +240,11 @@ void OnHelperEvent(const json& event) {
     }
     g_ack_cv.notify_all();
   }
-  Log("event: " + event.dump());
-  PostCallback(event);
+  json safe=event;
+  safe.erase("token");
+  if (name==wecom::kEventHelperHello) safe.erase("modules");
+  if (name=="command.ack") Log("收到指令回执");
+  EnqueueCallback(std::move(safe));
 }
 
 void PipeServerLoop() {
@@ -270,30 +258,37 @@ void PipeServerLoop() {
       Sleep(1000);
       continue;
     }
-    Log("waiting for helper on pipe...");
+    Log("等待客户端组件连接");
     if (!ConnectNamedPipe(pipe, nullptr) &&
         GetLastError() != ERROR_PIPE_CONNECTED) {
       CloseHandle(pipe);
       continue;
     }
-    {
-      std::lock_guard<std::mutex> lock(g_pipe_write_mutex);
-      g_pipe = pipe;
-    }
+    bool verified=false;
     std::string buffer;
     char chunk[8192];
-    while (g_running) {
+    bool rejected=false;
+    while (g_running && !rejected) {
       DWORD read = 0;
       if (!ReadFile(pipe, chunk, sizeof(chunk), &read, nullptr) || read == 0)
         break;
       buffer.append(chunk, read);
+      if(buffer.size()>2097152) break;
       size_t pos;
       while ((pos = buffer.find('\n')) != std::string::npos) {
         std::string line = buffer.substr(0, pos);
         buffer.erase(0, pos + 1);
         if (line.empty()) continue;
         try {
-          OnHelperEvent(json::parse(line));
+          auto event=json::parse(line);
+          if(!verified) {
+            if(event.value("event", "")!=wecom::kEventHelperHello ||
+               event.value("token", "")!=g_cfg.token) { rejected=true; break; }
+            std::lock_guard<std::mutex> lock(g_pipe_write_mutex);
+            g_pipe=pipe;
+            verified=true;
+          }
+          OnHelperEvent(event);
         } catch (...) {
           Log("bad json from helper ignored");
         }
@@ -307,7 +302,7 @@ void PipeServerLoop() {
       std::lock_guard<std::mutex> lock(g_state_mutex);
       g_helper_state = {{"connected", false}};
     }
-    Log("helper disconnected");
+    Log("客户端组件已断开");
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
   }
@@ -316,7 +311,7 @@ void PipeServerLoop() {
 // ---------- 极简 HTTP 服务（仅 127.0.0.1） ----------
 
 std::string HttpResponse(int code, const json& body) {
-  std::string payload = body.dump();
+  std::string payload = body.dump(-1, ' ', false, json::error_handler_t::replace);
   return "HTTP/1.1 " + std::to_string(code) +
          " OK\r\nContent-Type: application/json\r\nContent-Length: " +
          std::to_string(payload.size()) +
@@ -324,8 +319,7 @@ std::string HttpResponse(int code, const json& body) {
 }
 
 bool Authorized(const std::string& headers) {
-  return headers.find("Authorization: Bearer " + g_cfg.token) !=
-         std::string::npos;
+  return (headers + "\r\n").find("\r\nAuthorization: Bearer " + g_cfg.token + "\r\n") != std::string::npos;
 }
 
 std::string HandleHttp(const std::string& request) {
@@ -335,8 +329,8 @@ std::string HandleHttp(const std::string& request) {
                          ? ""
                          : request.substr(header_end + 4);
 
-  bool is_status = headers.rfind("GET /api/v1/status", 0) == 0;
-  bool is_send = headers.rfind("POST /api/v1/messages/send", 0) == 0;
+  bool is_status = headers.rfind("GET /api/v1/status HTTP/", 0) == 0;
+  bool is_send = headers.rfind("POST /api/v1/messages/send HTTP/", 0) == 0;
   if (!is_status && !is_send)
     return HttpResponse(404, {{"error", "not found"}});
   if (!Authorized(headers))
@@ -361,6 +355,9 @@ std::string HandleHttp(const std::string& request) {
   } catch (...) {
     return HttpResponse(400, {{"error", "bad json"}});
   }
+  if (!cmd.is_object() || !cmd.contains("request_id") || !cmd["request_id"].is_string() ||
+      !cmd.contains("conversation_id") || !cmd["conversation_id"].is_string())
+    return HttpResponse(400, {{"error", "expected string IDs"}});
   std::string request_id = cmd.value("request_id", "");
   if (request_id.empty() || cmd.value("conversation_id", "").empty())
     return HttpResponse(
@@ -395,32 +392,58 @@ void HttpServerLoop() {
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   if (bind(server, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
       listen(server, 16) != 0) {
-    Log("http bind/listen failed on port " +
+    httpState = -1;
+    closesocket(server);
+    WSACleanup();
+    Log("本地接口启动失败，请检查端口 " +
         std::to_string(g_cfg.http_port));
     return;
   }
-  Log("http listening on 127.0.0.1:" + std::to_string(g_cfg.http_port));
+  httpState = 1;
+  Log("本地接口已启动  127.0.0.1:" + std::to_string(g_cfg.http_port));
   while (g_running) {
     SOCKET client = accept(server, nullptr, nullptr);
     if (client == INVALID_SOCKET) continue;
-    std::thread([client] {
+    if (activeClients >= 32) { closesocket(client); continue; }
+    ++activeClients;
+    try { std::thread([client] {
+      try {
+      DWORD timeout = 5000;
+      setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+      setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeout, sizeof(timeout));
       std::string request;
       char buf[8192];
       int n;
       size_t content_length = 0;
+      bool complete = false;
       while ((n = recv(client, buf, sizeof(buf), 0)) > 0) {
         request.append(buf, n);
         auto header_end = request.find("\r\n\r\n");
-        if (header_end == std::string::npos) continue;
-        auto cl = request.find("Content-Length:");
-        if (cl != std::string::npos && cl < header_end)
-          content_length = atoi(request.c_str() + cl + 15);
-        if (request.size() >= header_end + 4 + content_length) break;
+        if (header_end == std::string::npos && request.size() <= 16384) continue;
+        if (header_end > 16384) break;
+        auto cl = request.find("\r\nContent-Length:");
+        if (cl != std::string::npos && cl < header_end) {
+          auto start = request.find_first_not_of(" \t", cl+17);
+          auto end = request.find("\r\n", cl+17);
+          if (start >= end) break;
+          auto r = std::from_chars(request.data()+start, request.data()+end, content_length);
+          if (r.ec != std::errc{} || r.ptr != request.data()+end || content_length > 1048576) break;
+        }
+        if (request.size() >= header_end + 4 + content_length) {
+          request.resize(header_end + 4 + content_length);
+          complete = true; break;
+        }
       }
-      std::string response = HandleHttp(request);
-      send(client, response.data(), static_cast<int>(response.size()), 0);
+      std::string response = complete ? HandleHttp(request) : HttpResponse(400, {{"error", "invalid request"}});
+      for (size_t pos=0; pos<response.size();) {
+        int sent=send(client,response.data()+pos,static_cast<int>(response.size()-pos),0);
+        if(sent<=0) break;
+        pos+=sent;
+      }
+      } catch (...) { Log("接口请求处理失败"); }
       closesocket(client);
-    }).detach();
+      --activeClients;
+    }).detach(); } catch (...) { closesocket(client); --activeClients; }
   }
   closesocket(server);
   WSACleanup();
@@ -456,150 +479,11 @@ void PrintUsage() {
 }
 
 // ---------- 图形界面（Win32 原生窗口，无框架） ----------
-
-void InjectAll();  // 定义在 main 之后
-
-std::string StatusText() {
-  auto procs = FindWeComProcesses();
-  std::string text = "企业微信：";
-  if (procs.empty()) {
-    text += "未运行（请先启动并登录）";
-  } else {
-    for (const auto& p : procs)
-      text += "pid=" + std::to_string(p.pid) + " 版本 " + p.version + "  ";
-  }
-  std::lock_guard<std::mutex> lock(g_state_mutex);
-  text += "\r\nhelper：";
-  if (g_helper_state.value("connected", false)) {
-    text += "已连接，企微版本 " +
-            g_helper_state.value("wecom_version", std::string("?")) +
-            (g_helper_state.value("hooks_ready", false)
-                 ? "，Hook 已启用"
-                 : "，诊断模式（Hook 点待定位）");
-  } else {
-    text += "未连接";
-  }
-  text += "\r\nHTTP 接口：127.0.0.1:" + std::to_string(g_cfg.http_port) +
-          "  令牌：" + g_cfg.token;
-  return text;
-}
-
-LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam,
-                             LPARAM lparam) {
-  switch (msg) {
-    case WM_APP_LOG: {
-      auto* text = reinterpret_cast<std::string*>(lparam);
-      if (g_log_edit && text) {
-        int len = GetWindowTextLengthA(g_log_edit);
-        SendMessageA(g_log_edit, EM_SETSEL, len, len);
-        std::string append = *text + "\r\n";
-        SendMessageA(g_log_edit, EM_REPLACESEL, FALSE,
-                     reinterpret_cast<LPARAM>(append.c_str()));
-        SendMessageA(g_log_edit, EM_SCROLLCARET, 0, 0);
-      }
-      delete text;
-      return 0;
-    }
-    case WM_TIMER:
-      if (g_status_label)
-        SetWindowTextA(g_status_label, StatusText().c_str());
-      return 0;
-    case WM_COMMAND:
-      if (LOWORD(wparam) == 1001) {  // 重新注入
-        std::thread(InjectAll).detach();
-      } else if (LOWORD(wparam) == 1002) {  // 复制令牌
-        if (OpenClipboard(hwnd)) {
-          EmptyClipboard();
-          HGLOBAL mem =
-              GlobalAlloc(GMEM_MOVEABLE, g_cfg.token.size() + 1);
-          if (mem) {
-            memcpy(GlobalLock(mem), g_cfg.token.c_str(),
-                   g_cfg.token.size() + 1);
-            GlobalUnlock(mem);
-            SetClipboardData(CF_TEXT, mem);
-          }
-          CloseClipboard();
-          Log("令牌已复制到剪贴板");
-        }
-      }
-      return 0;
-    case WM_SIZE: {
-      int w = LOWORD(lparam), h = HIWORD(lparam);
-      if (g_status_label) MoveWindow(g_status_label, 12, 10, w - 24, 64, TRUE);
-      if (g_log_edit) MoveWindow(g_log_edit, 12, 82, w - 24, h - 130, TRUE);
-      HWND btn1 = GetDlgItem(hwnd, 1001);
-      HWND btn2 = GetDlgItem(hwnd, 1002);
-      if (btn1) MoveWindow(btn1, 12, h - 40, 110, 30, TRUE);
-      if (btn2) MoveWindow(btn2, 132, h - 40, 110, 30, TRUE);
-      return 0;
-    }
-    case WM_DESTROY:
-      g_running = false;
-      PostQuitMessage(0);
-      return 0;
-  }
-  return DefWindowProcA(hwnd, msg, wparam, lparam);
-}
-
-int RunGui() {
-  HINSTANCE inst = GetModuleHandleA(nullptr);
-  WNDCLASSA wc = {};
-  wc.lpfnWndProc = MainWndProc;
-  wc.hInstance = inst;
-  wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
-  wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-  wc.lpszClassName = "WeComReceptionMain";
-  RegisterClassA(&wc);
-
-  std::string title =
-      std::string("WeCom-Reception 企业微信接收器 v") +
-      wecom::kCollectorVersion;
-  g_main_window = CreateWindowExA(
-      0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
-      CW_USEDEFAULT, CW_USEDEFAULT, 860, 560, nullptr, nullptr, inst, nullptr);
-  if (!g_main_window) return 1;
-
-  HFONT font = CreateFontA(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                           CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
-                           DEFAULT_PITCH, "Microsoft YaHei UI");
-  g_status_label = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
-                                   12, 10, 820, 64, g_main_window, nullptr,
-                                   inst, nullptr);
-  g_log_edit = CreateWindowExA(
-      WS_EX_CLIENTEDGE, "EDIT", "",
-      WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
-          ES_AUTOVSCROLL,
-      12, 82, 820, 420, g_main_window, nullptr, inst, nullptr);
-  HWND btn1 = CreateWindowExA(0, "BUTTON", "重新注入",
-                              WS_CHILD | WS_VISIBLE, 12, 512, 110, 30,
-                              g_main_window,
-                              reinterpret_cast<HMENU>(1001), inst, nullptr);
-  HWND btn2 = CreateWindowExA(0, "BUTTON", "复制令牌",
-                              WS_CHILD | WS_VISIBLE, 132, 512, 110, 30,
-                              g_main_window,
-                              reinterpret_cast<HMENU>(1002), inst, nullptr);
-  for (HWND child : {g_status_label, g_log_edit, btn1, btn2})
-    SendMessageA(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-
-  SetTimer(g_main_window, 1, 1000, nullptr);
-  ShowWindow(g_main_window, SW_SHOW);
-  UpdateWindow(g_main_window);
-  SetWindowTextA(g_status_label, StatusText().c_str());
-
-  MSG msg;
-  while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
-    TranslateMessage(&msg);
-    DispatchMessageA(&msg);
-  }
-  return 0;
-}
-
-
+void InjectAll();
+#include "dashboard.inc"
 }  // namespace
 
 int main(int argc, char** argv) {
-  srand(static_cast<unsigned>(time(nullptr)));
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     auto next = [&]() { return i + 1 < argc ? argv[++i] : ""; };
@@ -611,14 +495,16 @@ int main(int argc, char** argv) {
     else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
   }
   if (g_cfg.token.empty()) g_cfg.token = RandomToken();
-  if (g_cfg.helper_path.empty()) {
+  if (g_cfg.token.empty() || g_cfg.token.find_first_of("\r\n") != std::string::npos ||
+      g_cfg.http_port < 1 || g_cfg.http_port > 65535) return 2;
+  if (g_cfg.inject && g_cfg.helper_path.empty()) {
     g_cfg.helper_path = ExtractEmbeddedHelper();
     if (g_cfg.helper_path.empty())
       g_cfg.helper_path = ExeDir() + "\\wecom-reception-helper.dll";
   }
 
   // 令牌写到 helper 同目录，helper 注入后读取并在 hello 中回传校验
-  {
+  if (g_cfg.inject) {
     std::string dir = g_cfg.helper_path.substr(
         0, g_cfg.helper_path.find_last_of("\\/"));
     std::string token_path = dir + "\\" + wecom::kTokenFileName;
@@ -633,8 +519,8 @@ int main(int argc, char** argv) {
   }
 
   Log(std::string("WeCom-Reception collector ") + wecom::kCollectorVersion);
-  Log("token: " + g_cfg.token);
-  Log("helper: " + g_cfg.helper_path);
+  if (!g_cfg.inject) Log("仅监控模式 · 未启动客户端组件");
+  if (!g_cfg.callback_url.empty()) callbackWorker = std::thread(CallbackLoop);
 
   std::thread(PipeServerLoop).detach();
   std::thread(HttpServerLoop).detach();
@@ -650,7 +536,11 @@ int main(int argc, char** argv) {
     while (g_running) Sleep(1000);
     return 0;
   }
-  return RunGui();
+  int result = RunGui();
+  g_running = false;
+  callbackCv.notify_all();
+  if (callbackWorker.joinable()) callbackWorker.join();
+  return result;
 }
 
 namespace {
@@ -658,12 +548,12 @@ void InjectAll() {
   Sleep(300);  // 等管道建好再注入
   auto procs = FindWeComProcesses();
   if (procs.empty()) {
-    Log("WXWork.exe not found; start WeCom first, then click 重新注入");
+    Log("未检测到企业微信，请先启动并登录");
     return;
   }
   for (const auto& p : procs) {
     Log("found WXWork.exe pid=" + std::to_string(p.pid) +
-        " version=" + p.version + " path=" + p.exe_path);
+         " version=" + p.version);
     InjectHelper(p.pid, g_cfg.helper_path);
   }
 }

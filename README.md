@@ -37,18 +37,20 @@ C++17 + CMake，Win32 构建（企业微信客户端为 32 位），静态链接
 ## 使用
 
 1. 先启动企业微信并登录。
-2. 运行下载的单个 exe（helper.dll 已嵌入其中，运行时自动释放），打开图形界面并自动检测 WXWork.exe 并注入；界面上可看状态、日志，重新注入、复制令牌。加 `--no-gui` 可用控制台模式。
-3. 控制台会打印令牌与 helper 连接状态；`GET http://127.0.0.1:18080/api/v1/status`（带 `Authorization: Bearer <令牌>`）可查状态。
+2. 双击单个 exe 打开原生仪表盘。默认自动检测企业微信并加载组件；仅预览界面请加 `--no-inject`。概览显示进程、本地接口和最近回调状态；运行日志支持滚轮翻阅、异常筛选、暂停和清空，最多保留 300 条。暂停仅冻结显示。
+3. 在本地接口卡片点击“复制令牌”，用 `GET http://127.0.0.1:18080/api/v1/status`（带 `Authorization: Bearer <令牌>`）查状态。令牌不再打印到日志；使用 `--no-gui` 时请显式指定 `--token` 并保护启动参数。
 4. 发送：`POST http://127.0.0.1:18080/api/v1/messages/send`，参数见 `docs/protocol.md`。
 5. 可选参数：`--port`、`--token`、`--callback-url http://127.0.0.1:8080/wecom/event`、`--helper <dll路径>`、`--no-inject`。
 
 ## 构建
 
-Windows + Visual Studio 2022 + CMake：
+Windows + Visual Studio 2022（安装“使用 C++ 的桌面开发”和 Windows SDK）+ CMake 3.21 以上。首次配置需联网获取依赖。界面使用 Windows 自带 GDI+，无需 Node 或 WebView2：
 
 ```powershell
-cmake -S . -B build -A Win32
+cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
 cmake --build build --config Release
+# 可选：只预览界面，不加载客户端组件
+.\build\Release\wecom-reception-collector.exe --no-inject
 ```
 
 打 `v*` 标签后 GitHub Actions 自动构建并发布 Release（单个 exe + SHA256SUMS.txt）。
