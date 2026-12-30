@@ -3,6 +3,13 @@ namespace inbox {
 using Item=std::shared_ptr<const json>;
 std::mutex guard;
 std::deque<Item> items;
+// Keep short-lived attachment descriptors out of all serializable message fields.
+std::map<uint64_t,json> attachments;
+json attachment(uint64_t id) {
+  std::lock_guard<std::mutex> lock(guard);
+  auto it=attachments.find(id);
+  return it==attachments.end()?json():it->second;
+}
 uint64_t sequence=0;
 
 std::deque<Item> snapshot() {
@@ -12,6 +19,7 @@ std::deque<Item> snapshot() {
 void clear() {
   std::lock_guard<std::mutex> lock(guard);
   items.clear();
+  attachments.clear();
 }
 int add(const json& input,const char* source,json& result) {
   if(!input.is_object()) return 400;
@@ -30,7 +38,11 @@ int add(const json& input,const char* source,json& result) {
   int64_t ts=input.value("timestamp",int64_t(std::time(nullptr)));
   if(ts<=0 || ts>32503680000LL) return 400;
   m["timestamp"]=ts; m["source"]=source;
-  if(m["source"]=="bjx") m["is_self"]=input.at("is_self");
+  if(m["source"]=="bjx") {
+    m["is_self"]=input.at("is_self");
+    if(input.contains("file_name")) m["file_name"]=input["file_name"];
+    if(input.contains("attachment")) m["size"]=input["attachment"]["size"];
+  }
   std::lock_guard<std::mutex> lock(guard);
   for(const auto& old:items) {
     if(old->at("account_id")==m["account_id"] && old->at("conversation_id")==m["conversation_id"] && old->at("msg_id")==m["msg_id"]) {
@@ -38,8 +50,9 @@ int add(const json& input,const char* source,json& result) {
     }
   }
   m["id"]=++sequence;
+  if(m["source"]=="bjx" && input.contains("attachment")) attachments.emplace(sequence,input["attachment"]);
   items.push_front(std::make_shared<const json>(std::move(m)));
-  if(items.size()>500) items.pop_back();
+  if(items.size()>500) {attachments.erase(items.back()->at("id").get<uint64_t>());items.pop_back();}
   result={{"id",sequence},{"duplicate",false}};return 200;
 }
 } // namespace inbox

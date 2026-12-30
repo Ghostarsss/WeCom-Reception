@@ -66,6 +66,7 @@ void landscape(Graphics& g,float w) {
   for(float r:{11.f,18.f}) for(float a:{-45.f,135.f}) g.DrawArc(&line,x-r,157-r,2*r,2*r,a,90.f);
   g.Restore(saved);
 }
+#include "action_view.inc"
 #include "inbox_view.inc"
 void draw(Graphics& g,float w,float h) {
   g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -75,7 +76,7 @@ void draw(Graphics& g,float w,float h) {
   for(int i=0;i<3;i++) box(g,{38.f+7*i,27.f-3*i,4,11.f+3*i},2,white);
   text(g,L"WeCom Reception",{74,0,205,64},18,ink,true);
   for(int id:{0,10,1}) button(g,id,{id==0?274.f:id==10?378.f:482.f,14,96,36},id==0?L"服务概览":id==10?L"实时消息":L"运行日志",id==page?0xffeaf0ff:white,id==page?accent:muted);
-  text(g,L"本地采集端   /   v"+wide(wecom::kCollectorVersion),{w-206,0,180,64},13,muted,false,true);
+  button(g,19,{w-182,14,150,36},actions::job.valid()?L"处理中…":L"发送群消息",accent,white);
   if(page==10) drawInbox(g,w,h);
   else {
   float top=88;
@@ -172,7 +173,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
       }
       EndPaint(hwnd,&ps);return 0;
     }
-    case WM_TIMER: if(!IsIconic(hwnd)){refresh();InvalidateRect(hwnd,nullptr,FALSE);}return 0;
+    case WM_TIMER: actions::poll(hwnd);if(!IsIconic(hwnd)){refresh();InvalidateRect(hwnd,nullptr,FALSE);}return 0;
     case WM_MOUSEMOVE: {
       int next=hit(lp);SetCursor(LoadCursor(nullptr,next<0?IDC_ARROW:IDC_HAND));
       if(next!=hover){hover=next;InvalidateRect(hwnd,nullptr,FALSE);}return 0;
@@ -201,6 +202,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case 10: page=10;paused=false;break;
         case 11: case 12: case 13: filter=action-11;selected.reset();firstRow=bodyOffset=0;break;
         case 14: frozen=!frozen;break;
+        case 19: actions::show(hwnd);break;
+        case 20: case 21: actions::media(hwnd,selected?selected:displayed.empty()?nullptr:displayed.front(),action==21);break;
         case 18: {
           if(httpState!=1) {feedback=L"本地接口未启动";break;}
           auto url=bjx::enable();
@@ -229,7 +232,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
       if(!feedback.empty()) expires=GetTickCount64()+2000;
       refresh();InvalidateRect(hwnd,nullptr,FALSE);return 0;
     }
-    case WM_DESTROY: g_running=false;PostQuitMessage(0);return 0;
+    case WM_DESTROY: g_running=false;if(actions::font) DeleteObject(actions::font);PostQuitMessage(0);return 0;
   }
   return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -237,6 +240,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
 
 int RunGui() {
   SetProcessDPIAware();
+  HRESULT apartment=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
   if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 1;
   RECT area{};SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
@@ -250,5 +254,7 @@ int RunGui() {
       area.left+(sw-w)/2,area.top+(sh-h)/2,w,h,nullptr,nullptr,wc.hInstance,nullptr);
   if(hwnd){SetTimer(hwnd,1,1000,nullptr);ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);
     MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}}
+  if(ui::actions::job.valid()) ui::actions::job.wait();
+  if(SUCCEEDED(apartment)) CoUninitialize();
   Gdiplus::GdiplusShutdown(token);return hwnd?0:1;
 }

@@ -3,6 +3,27 @@
 #include "collector/main.cpp"
 #undef main
 #include <cassert>
+#include <fstream>
+int sends=0, expectedOp=0;
+json mock(int port,const json& request) {
+  assert(port==8989);
+  json data;
+  int op=request.at("type");
+  if(op==1002) data={{"user_id","me"}};
+  else if(op==2002) {
+    auto page=request.at("page_num").get<int>();
+    data={{"total_page",2},{"list",json::array({json{{"chat_room_id","R:"+std::to_string(page)},{"nick_name","测试群"}}})}};
+  } else if(op==3000) {
+    assert(request.at("user_id")=="R:2" && request.at("msg")=="测试文本");++sends;
+  } else {
+    assert(op==expectedOp && request.at("aes_key")=="test-only");
+    assert(request.contains("url")== (op==9004) && request.contains("cdn_key")== (op!=9004));
+    if(op==9001) assert(request.at("img_type")==2);
+    std::ofstream file(std::filesystem::u8path(request.at("save_path").get<std::string>()),std::ios::binary);
+    file<<"test";
+  }
+  return {{"errno",0},{"data",data}};
+}
 int main() {
   g_cfg.token="local";
   const std::string prefix="POST /api/v1/messages/receive HTTP/1.1\r\nAuthorization: Bearer local\r\n\r\n";
@@ -45,6 +66,26 @@ int main() {
     event.erase("user_id");assert(HandleHttp(hook+event.dump()).find("400")!=std::string::npos);
     assert(HandleHttp(hook+"not-json").find("400")!=std::string::npos);
     assert(bjx::rejected==3);inbox::clear();
+    auto d=bjx::load(8989,mock);assert(d.groups.size()==2);
+    bjx::sendText(d,1,"测试文本",mock);assert(sends==1);
+    d.who="changed";
+    try {bjx::sendText(d,0,"禁止发送",mock);assert(false);}catch(const bjx::Failure&){}
+    assert(sends==1);
+    try {bjx::checked({{"errno",123}});assert(false);}catch(const bjx::Failure&){}
+    for(int op:{9001,9002,9003,9004}) {
+      expectedOp=op;event["user_id"]="room";event["msg_id"]=op;event["msg_type"]=op==9001?14:op==9002?23:15;
+      event["content"]={{"source_type",op==9004?1:2},{"img_type",2},{"size","4"},{"file_name","../危险.exe"},
+                        {"aes_key","test-only"},{"cdn_key","test-only"},{"url","https://example.com/test"},{"auth_key","test-only"}};
+      assert(HandleHttp(hook+event.dump()).find("\"duplicate\":false")!=std::string::npos);
+      auto item=inbox::snapshot().front();assert(item->dump().find("test-only")==std::string::npos);
+      auto folder=std::filesystem::absolute("build/check/mock-media");
+      auto file=bjx::download(8989,item,mock,folder);
+      assert(file.parent_path()==folder && std::filesystem::file_size(file)==4);
+      if(op>=9003) assert(file.extension()==L".bin");
+      assert(std::filesystem::remove(file));
+      ui::draw(g,960,680);
+    }
+    inbox::clear();assert(inbox::attachments.empty());
   }
   Gdiplus::GdiplusShutdown(token);
   for(int i=0;i<503;++i){m["msg_id"]=std::to_string(i);json result;inbox::add(m,"local",result);}

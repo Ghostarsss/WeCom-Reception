@@ -65,6 +65,15 @@ void drawInbox(Graphics& g,float w,float h) {
   std::wstring origin=m["source"]=="bjx"?L"北极熊回调":m["source"]=="sample"?L"示例消息":m["source"]=="local"?L"本地接口":L"组件事件";
   text(g,origin+L"   /   "+field(m,"msg_type")+L"   /   ID: "+field(m,"msg_id"),{x+20,240,rw-40,26},13,accent);
   RectF area(x+20,286,rw-44,h-342);
+  if(m["source"]=="bjx" && (m["msg_type"]=="image" || m["msg_type"]=="video" || m["msg_type"]=="file")) {
+    bool downloaded=actions::files.count(m["id"].get<uint64_t>())!=0;
+    if(downloaded || m.contains("size")) {
+      button(g,20,{x+20,280,116,36},actions::job.valid()?L"处理中…":downloaded?L"查看文件":L"下载附件",accent,white);
+      if(downloaded) button(g,21,{x+144,280,104,36},L"所在文件夹",paper,accent);
+      text(g,std::to_wstring(m.value("size",uint64_t(0)))+L" 字节",{x+255,280,rw-268,36},12,muted);
+    } else text(g,L"缺少下载参数，请检查原始消息来源。",{x+20,280,rw-44,36},13,amber);
+    area.Y+=56;area.Height-=56;
+  }
   auto content=field(m,"content");if(content.empty()) content=L"["+field(m,"msg_type")+L"]";
   Font font(L"Microsoft YaHei UI",16,FontStyleRegular,UnitPixel);SolidBrush brush(ink);
   RectF bounds;StringFormat fmt;fmt.SetFormatFlags(StringFormatFlagsLineLimit);

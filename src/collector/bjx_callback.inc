@@ -96,6 +96,24 @@ int acceptEvent(const json& e,json& result,std::string& reason) {
   json m={{"account_id",account},{"msg_id",messageId},{"conversation_id",chat},
           {"conversation_type",group?"group":"direct"},{"sender_id",sender},{"sender_name",self?"我":""},
           {"timestamp",ts},{"msg_type",kind},{"content",content},{"is_self",self}};
+  if((kindCode==14 || kindCode==15 || kindCode==23) && e.contains("content") && e["content"].is_object()) {
+    const auto& data=e["content"];
+    if(data.contains("file_name") && data["file_name"].is_string()) {
+      auto name=data["file_name"].get<std::string>();
+      if(name.size()<=512 && name.find('\0')==std::string::npos) {m["file_name"]=name;m["content"]=content+" "+name;}
+    }
+    auto size=number(data,"size"),sourceType=number(data,"source_type");
+    int op=sourceType==1?9004:kindCode==14?9001:kindCode==23?9002:9003;
+    json descriptor={{"type",op},{"size",size}};
+    bool valid=size>0 && size<=2147483647 && sourceType>=1 && sourceType<=2;
+    auto fields=op==9004?std::vector<std::string>{"aes_key","url","auth_key"}:std::vector<std::string>{"aes_key","cdn_key"};
+    for(const auto& k:fields) {
+      if(!data.contains(k) || !data[k].is_string() || data[k]=="" || data[k].get_ref<const std::string&>().size()>8192) valid=false;
+      else descriptor[k]=data[k];
+    }
+    if(op==9001) {auto image=number(data,"img_type");valid=valid && image>=1 && image<=3;descriptor["img_type"]=image;}
+    if(valid) m["attachment"]=std::move(descriptor);
+  }
   reason="字段长度或内容未通过收件箱校验";
   int status=inbox::add(m,"bjx",result);
   if(status==200 && !result.at("duplicate").get<bool>() && ++received==1) Log("北极熊：首条聊天消息已加入收件箱");

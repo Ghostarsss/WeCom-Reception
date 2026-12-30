@@ -16,6 +16,10 @@
 #include <set>
 #include <ctime>
 #include <memory>
+#include <filesystem>
+#include <future>
+#include <shlobj.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <chrono>
@@ -60,6 +64,7 @@ std::map<std::string, json> g_acks;
 #include "inbox.inc"
 #include "bjx_callback.inc"
 #include "platform.inc"
+#include "bjx_actions.inc"
 std::string ExeDir() {
   char path[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, path, MAX_PATH);
