@@ -201,6 +201,12 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case 10: page=10;paused=false;break;
         case 11: case 12: case 13: filter=action-11;selected.reset();firstRow=bodyOffset=0;break;
         case 14: frozen=!frozen;break;
+        case 18: {
+          if(httpState!=1) {feedback=L"本地接口未启动";break;}
+          auto url=bjx::enable();
+          feedback=url.empty()?L"回调凭据不可用":copyText(hwnd,wide(url))?L"已复制本机回调地址":L"复制失败，请重试";
+          break;
+        }
         case 15: {
           json result;
           inbox::add({{"msg_id",RandomToken().substr(0,12)},{"conversation_type",filter==2?"direct":"group"},

@@ -58,6 +58,7 @@ std::map<std::string, json> g_acks;
 
 #include "runtime.inc"
 #include "inbox.inc"
+#include "bjx_callback.inc"
 #include "platform.inc"
 std::string ExeDir() {
   char path[MAX_PATH] = {};
@@ -354,6 +355,17 @@ std::string HandleHttp(const std::string& request) {
   bool is_platform = !platform::origin.empty() && headers.rfind("POST /api/v1/platform/messages HTTP/",0)==0;
   bool receive=headers.rfind("POST /api/v1/messages/receive HTTP/",0)==0;
   bool historyRequest=headers.rfind("GET /api/v1/messages/history HTTP/",0)==0;
+  if(bjx::matches(headers)) {
+    json result;
+    try {
+      if(bjx::acceptEvent(json::parse(body),result)==200) {
+        result["success"]=true;
+        return HttpResponse(200,result);
+      }
+    } catch(const json::exception&) {}
+    if(++bjx::rejected==1) Log("北极熊回调解析失败，请检查消息格式或加密设置");
+    return HttpResponse(400,{{"error","INVALID_BJX_EVENT"}});
+  }
   if (!is_status && !is_send && !is_platform && !receive && !historyRequest)
     return HttpResponse(404, {{"error", "not found"}});
   if (!Authorized(headers))
@@ -465,7 +477,9 @@ void HttpServerLoop() {
         auto header_end = request.find("\r\n\r\n");
         if (header_end == std::string::npos && request.size() <= 16384) continue;
         if (header_end > 16384) break;
-        auto cl = request.find("\r\nContent-Length:");
+        auto headerNames=request.substr(0,header_end);
+        for(auto& c:headerNames) if(c>='A' && c<='Z') c+=('a'-'A');
+        auto cl = headerNames.find("\r\ncontent-length:");
         if (cl != std::string::npos && cl < header_end) {
           auto start = request.find_first_not_of(" \t", cl+17);
           auto end = request.find("\r\n", cl+17);

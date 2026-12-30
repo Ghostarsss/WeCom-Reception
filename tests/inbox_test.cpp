@@ -19,6 +19,20 @@ int main() {
     for(int i=0;i<3;i++){ui::filter=i;ui::draw(g,960,680);assert(ui::displayed.size()==(i?1:2));}
     assert(ui::displayed.front()->at("conversation_type")=="direct");
     inbox::clear();ui::draw(g,960,680);assert(ui::displayed.empty());
+    std::string hook="POST /api/v1/bjx/test/msg HTTP/1.1\r\n\r\n";
+    json event={{"type",100},{"msg_type",2},{"msg_id","42"},{"user_id","room"},{"self_user_id","me"},
+                {"sender","customer"},{"time_stamp",1792131705000LL},{"content","群聊正文"}};
+    assert(HandleHttp(hook+event.dump()).find("404")!=std::string::npos);
+    bjx::path="/api/v1/bjx/test/msg";
+    assert(HandleHttp(hook+event.dump()).find("\"duplicate\":false")!=std::string::npos);
+    assert(HandleHttp(hook+event.dump()).find("\"duplicate\":true")!=std::string::npos);
+    ui::filter=1;ui::draw(g,960,680);assert(ui::displayed.size()==1);
+    assert(ui::displayed[0]->at("content")=="群聊正文" && ui::displayed[0]->at("timestamp")==1792131705);
+    event["sender"]="";event["msg_type"]=14;event["msg_id"]=43;event["content"]={{"aes_key","sensitive"}};
+    assert(HandleHttp(hook+event.dump()).find("200")!=std::string::npos);
+    ui::filter=2;ui::draw(g,960,680);assert(ui::displayed.size()==1 && ui::displayed[0]->dump().find("sensitive")==std::string::npos);
+    assert(HandleHttp(hook+"{\"encrypted\":true}").find("400")!=std::string::npos);
+    assert(bjx::received==2 && bjx::rejected==1);inbox::clear();
   }
   Gdiplus::GdiplusShutdown(token);
   for(int i=0;i<503;++i){m["msg_id"]=std::to_string(i);json result;inbox::add(m,"local",result);}

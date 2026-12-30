@@ -30,6 +30,7 @@ int add(const json& input,const char* source,json& result) {
   int64_t ts=input.value("timestamp",int64_t(std::time(nullptr)));
   if(ts<=0 || ts>32503680000LL) return 400;
   m["timestamp"]=ts; m["source"]=source;
+  if(m["source"]=="bjx") m["is_self"]=input.at("is_self");
   std::lock_guard<std::mutex> lock(guard);
   for(const auto& old:items) {
     if(old->at("account_id")==m["account_id"] && old->at("conversation_id")==m["conversation_id"] && old->at("msg_id")==m["msg_id"]) {
