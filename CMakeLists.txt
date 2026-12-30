@@ -45,3 +45,8 @@ target_include_directories(wecom-reception-collector PRIVATE
   src "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(wecom-reception-collector PRIVATE
   nlohmann_json::nlohmann_json version winhttp ws2_32)
+if(MSVC)
+  # GUI 子系统：双击打开是窗口界面，不弹控制台黑框
+  target_link_options(wecom-reception-collector PRIVATE
+    /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+endif()
