@@ -46,12 +46,24 @@ std::mutex g_ack_mutex;
 std::condition_variable g_ack_cv;
 std::map<std::string, json> g_acks;
 
+HWND g_main_window = nullptr;
+HWND g_log_edit = nullptr;
+HWND g_status_label = nullptr;
+constexpr UINT WM_APP_LOG = WM_USER + 1;
+
 void Log(const std::string& msg) {
   SYSTEMTIME st;
   GetLocalTime(&st);
-  printf("[%02d:%02d:%02d] %s\n", st.wHour, st.wMinute, st.wSecond,
-         msg.c_str());
+  char line[8192];
+  snprintf(line, sizeof(line), "[%02d:%02d:%02d] %s", st.wHour, st.wMinute,
+           st.wSecond, msg.c_str());
+  printf("%s\n", line);
   fflush(stdout);
+  if (g_main_window) {
+    auto* copy = new std::string(line);
+    PostMessageA(g_main_window, WM_APP_LOG, 0,
+                 reinterpret_cast<LPARAM>(copy));
+  }
 }
 
 std::string ExeDir() {
@@ -443,6 +455,147 @@ void PrintUsage() {
       wecom::kCollectorVersion);
 }
 
+// ---------- 图形界面（Win32 原生窗口，无框架） ----------
+
+void InjectAll();  // 定义在 main 之后
+
+std::string StatusText() {
+  auto procs = FindWeComProcesses();
+  std::string text = "企业微信：";
+  if (procs.empty()) {
+    text += "未运行（请先启动并登录）";
+  } else {
+    for (const auto& p : procs)
+      text += "pid=" + std::to_string(p.pid) + " 版本 " + p.version + "  ";
+  }
+  std::lock_guard<std::mutex> lock(g_state_mutex);
+  text += "\r\nhelper：";
+  if (g_helper_state.value("connected", false)) {
+    text += "已连接，企微版本 " +
+            g_helper_state.value("wecom_version", std::string("?")) +
+            (g_helper_state.value("hooks_ready", false)
+                 ? "，Hook 已启用"
+                 : "，诊断模式（Hook 点待定位）");
+  } else {
+    text += "未连接";
+  }
+  text += "\r\nHTTP 接口：127.0.0.1:" + std::to_string(g_cfg.http_port) +
+          "  令牌：" + g_cfg.token;
+  return text;
+}
+
+LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam,
+                             LPARAM lparam) {
+  switch (msg) {
+    case WM_APP_LOG: {
+      auto* text = reinterpret_cast<std::string*>(lparam);
+      if (g_log_edit && text) {
+        int len = GetWindowTextLengthA(g_log_edit);
+        SendMessageA(g_log_edit, EM_SETSEL, len, len);
+        std::string append = *text + "\r\n";
+        SendMessageA(g_log_edit, EM_REPLACESEL, FALSE,
+                     reinterpret_cast<LPARAM>(append.c_str()));
+        SendMessageA(g_log_edit, EM_SCROLLCARET, 0, 0);
+      }
+      delete text;
+      return 0;
+    }
+    case WM_TIMER:
+      if (g_status_label)
+        SetWindowTextA(g_status_label, StatusText().c_str());
+      return 0;
+    case WM_COMMAND:
+      if (LOWORD(wparam) == 1001) {  // 重新注入
+        std::thread(InjectAll).detach();
+      } else if (LOWORD(wparam) == 1002) {  // 复制令牌
+        if (OpenClipboard(hwnd)) {
+          EmptyClipboard();
+          HGLOBAL mem =
+              GlobalAlloc(GMEM_MOVEABLE, g_cfg.token.size() + 1);
+          if (mem) {
+            memcpy(GlobalLock(mem), g_cfg.token.c_str(),
+                   g_cfg.token.size() + 1);
+            GlobalUnlock(mem);
+            SetClipboardData(CF_TEXT, mem);
+          }
+          CloseClipboard();
+          Log("令牌已复制到剪贴板");
+        }
+      }
+      return 0;
+    case WM_SIZE: {
+      int w = LOWORD(lparam), h = HIWORD(lparam);
+      if (g_status_label) MoveWindow(g_status_label, 12, 10, w - 24, 64, TRUE);
+      if (g_log_edit) MoveWindow(g_log_edit, 12, 82, w - 24, h - 130, TRUE);
+      HWND btn1 = GetDlgItem(hwnd, 1001);
+      HWND btn2 = GetDlgItem(hwnd, 1002);
+      if (btn1) MoveWindow(btn1, 12, h - 40, 110, 30, TRUE);
+      if (btn2) MoveWindow(btn2, 132, h - 40, 110, 30, TRUE);
+      return 0;
+    }
+    case WM_DESTROY:
+      g_running = false;
+      PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
+int RunGui() {
+  HINSTANCE inst = GetModuleHandleA(nullptr);
+  WNDCLASSA wc = {};
+  wc.lpfnWndProc = MainWndProc;
+  wc.hInstance = inst;
+  wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+  wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+  wc.lpszClassName = "WeComReceptionMain";
+  RegisterClassA(&wc);
+
+  std::string title =
+      std::string("WeCom-Reception 企业微信接收器 v") +
+      wecom::kCollectorVersion;
+  g_main_window = CreateWindowExA(
+      0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
+      CW_USEDEFAULT, CW_USEDEFAULT, 860, 560, nullptr, nullptr, inst, nullptr);
+  if (!g_main_window) return 1;
+
+  HFONT font = CreateFontA(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                           DEFAULT_PITCH, "Microsoft YaHei UI");
+  g_status_label = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
+                                   12, 10, 820, 64, g_main_window, nullptr,
+                                   inst, nullptr);
+  g_log_edit = CreateWindowExA(
+      WS_EX_CLIENTEDGE, "EDIT", "",
+      WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
+          ES_AUTOVSCROLL,
+      12, 82, 820, 420, g_main_window, nullptr, inst, nullptr);
+  HWND btn1 = CreateWindowExA(0, "BUTTON", "重新注入",
+                              WS_CHILD | WS_VISIBLE, 12, 512, 110, 30,
+                              g_main_window,
+                              reinterpret_cast<HMENU>(1001), inst, nullptr);
+  HWND btn2 = CreateWindowExA(0, "BUTTON", "复制令牌",
+                              WS_CHILD | WS_VISIBLE, 132, 512, 110, 30,
+                              g_main_window,
+                              reinterpret_cast<HMENU>(1002), inst, nullptr);
+  for (HWND child : {g_status_label, g_log_edit, btn1, btn2})
+    SendMessageA(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+
+  SetTimer(g_main_window, 1, 1000, nullptr);
+  ShowWindow(g_main_window, SW_SHOW);
+  UpdateWindow(g_main_window);
+  SetWindowTextA(g_status_label, StatusText().c_str());
+
+  MSG msg;
+  while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+  return 0;
+}
+
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -485,21 +638,33 @@ int main(int argc, char** argv) {
 
   std::thread(PipeServerLoop).detach();
   std::thread(HttpServerLoop).detach();
-  Sleep(300);  // 等管道建好再注入
 
-  if (g_cfg.inject) {
-    auto procs = FindWeComProcesses();
-    if (procs.empty()) {
-      Log("WXWork.exe not found; start WeCom first, then restart collector");
-    }
-    for (const auto& p : procs) {
-      Log("found WXWork.exe pid=" + std::to_string(p.pid) +
-          " version=" + p.version + " path=" + p.exe_path);
-      InjectHelper(p.pid, g_cfg.helper_path);
-    }
+  bool no_gui = false;
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--no-gui") no_gui = true;
+
+  if (g_cfg.inject) std::thread(InjectAll).detach();
+
+  if (no_gui) {
+    Log("running; Ctrl+C to exit");
+    while (g_running) Sleep(1000);
+    return 0;
   }
-
-  Log("running; Ctrl+C to exit");
-  while (g_running) Sleep(1000);
-  return 0;
+  return RunGui();
 }
+
+namespace {
+void InjectAll() {
+  Sleep(300);  // 等管道建好再注入
+  auto procs = FindWeComProcesses();
+  if (procs.empty()) {
+    Log("WXWork.exe not found; start WeCom first, then click 重新注入");
+    return;
+  }
+  for (const auto& p : procs) {
+    Log("found WXWork.exe pid=" + std::to_string(p.pid) +
+        " version=" + p.version + " path=" + p.exe_path);
+    InjectHelper(p.pid, g_cfg.helper_path);
+  }
+}
+}  // namespace
