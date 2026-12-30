@@ -44,7 +44,7 @@ add_executable(wecom-reception-collector
 target_include_directories(wecom-reception-collector PRIVATE
   src "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(wecom-reception-collector PRIVATE
-  nlohmann_json::nlohmann_json version winhttp ws2_32 bcrypt gdiplus)
+  nlohmann_json::nlohmann_json version winhttp ws2_32 bcrypt gdiplus advapi32)
 if(MSVC)
   # GUI 子系统：双击打开是窗口界面，不弹控制台黑框
   target_link_options(wecom-reception-collector PRIVATE

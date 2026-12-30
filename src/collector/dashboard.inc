@@ -81,9 +81,10 @@ void draw(Graphics& g,float w,float h) {
     { std::lock_guard<std::mutex> lock(g_state_mutex);connected=g_helper_state.value("connected",false);
       if(g_helper_state.contains("wecom_version") && g_helper_state["wecom_version"].is_string()) version=g_helper_state["wecom_version"].get<std::string>(); }
     box(g,{30,86,w-60,156},18,0xff203867); landscape(g,w);
-    dot(g,60,116,4,connected?0xff69f2c4:0xffffc879);
-    text(g,L"诊断模式   /   消息收发未启用",{72,101,350,30},13,0xffd3e3ff);
-    text(g,connected?L"客户端组件已连接":processes.empty()?L"等待企业微信启动":L"等待组件连接",{54,132,390,48},27,white,true);
+    bool bridge=!platform::origin.empty();int state=platform::online.load();
+    dot(g,60,116,4,(bridge?state>0:connected)?0xff69f2c4:0xffffc879);
+    text(g,bridge?L"平台模式   /   仅接收本地授权群文本":L"诊断模式   /   消息收发未启用",{72,101,350,30},13,0xffd3e3ff);
+    text(g,bridge?(state>0?L"Java 消息平台已连接":state<0?L"平台连接异常":L"正在连接消息平台"):connected?L"客户端组件已连接":processes.empty()?L"等待企业微信启动":L"等待组件连接",{54,132,390,48},27,white,true);
     button(g,2,{56,189,112,34},L"刷新状态",white,0xff234483);
     if(g_cfg.inject && !connected) button(g,3,{180,189,112,34},L"重新连接",0xff365389,white);
     float cw=(w-92)/3;
@@ -99,6 +100,9 @@ void draw(Graphics& g,float w,float h) {
         title=L"本地接口";value=service>0?L"监听中":service<0?L"启动失败":L"启动中";
         color=service>0?green:amber;desc=L"127.0.0.1:"+std::to_wstring(g_cfg.http_port);
         button(g,4,{x+cw-102,273,88,29},L"复制令牌",0xffedf2ff,accent);
+      } else if(bridge) {
+        title=L"采集范围";value=std::to_wstring(platform::groupCount.load())+L" 个群";
+        desc=L"由平台配置 · 未启用代发";color=state>0?green:amber;
       } else {
         title=L"事件回调";value=g_cfg.callback_url.empty()?L"未配置":cb>0?L"已送达":cb<0?L"投递异常":L"等待事件";
         color=cb>0?green:cb<0?amber:muted;

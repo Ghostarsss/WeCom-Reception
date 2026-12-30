@@ -12,6 +12,9 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
+#include <wincred.h>
+#include <set>
+#include <ctime>
 
 #include <atomic>
 #include <chrono>
@@ -53,6 +56,7 @@ std::condition_variable g_ack_cv;
 std::map<std::string, json> g_acks;
 
 #include "runtime.inc"
+#include "platform.inc"
 std::string ExeDir() {
   char path[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, path, MAX_PATH);
@@ -247,14 +251,23 @@ void OnHelperEvent(const json& event) {
   EnqueueCallback(std::move(safe));
 }
 
-void PipeServerLoop() {
-  while (g_running) {
-    HANDLE pipe = CreateNamedPipeA(
+HANDLE CreateCollectorPipe() {
+  return CreateNamedPipeA(
         wecom::kPipeName, PIPE_ACCESS_DUPLEX,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0,
         nullptr);
+}
+
+void PipeServerLoop(HANDLE pipe) {
+  while (g_running) {
+    if (pipe == INVALID_HANDLE_VALUE) pipe = CreateCollectorPipe();
     if (pipe == INVALID_HANDLE_VALUE) {
-      Log("CreateNamedPipe failed, err=" + std::to_string(GetLastError()));
+      DWORD error = GetLastError();
+      if (error == ERROR_PIPE_BUSY) {
+        Log("通信管道被占用，重建失败。请退出其他采集器后重启。");
+        return;
+      }
+      Log("通信管道创建失败，错误码 " + std::to_string(error));
       Sleep(1000);
       continue;
     }
@@ -262,6 +275,7 @@ void PipeServerLoop() {
     if (!ConnectNamedPipe(pipe, nullptr) &&
         GetLastError() != ERROR_PIPE_CONNECTED) {
       CloseHandle(pipe);
+      pipe = INVALID_HANDLE_VALUE;
       continue;
     }
     bool verified=false;
@@ -305,6 +319,7 @@ void PipeServerLoop() {
     Log("客户端组件已断开");
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
+    pipe = INVALID_HANDLE_VALUE;
   }
 }
 
@@ -331,11 +346,19 @@ std::string HandleHttp(const std::string& request) {
 
   bool is_status = headers.rfind("GET /api/v1/status HTTP/", 0) == 0;
   bool is_send = headers.rfind("POST /api/v1/messages/send HTTP/", 0) == 0;
-  if (!is_status && !is_send)
+  bool is_platform = !platform::origin.empty() && headers.rfind("POST /api/v1/platform/messages HTTP/",0)==0;
+  if (!is_status && !is_send && !is_platform)
     return HttpResponse(404, {{"error", "not found"}});
   if (!Authorized(headers))
     return HttpResponse(401, {{"error", "unauthorized"}});
 
+  if (is_platform) {
+    json result;
+    int code=400;
+    try { code=platform::forward(json::parse(body),result); } catch(const json::exception&) {}
+    if(code!=200) result={{"error",code==403?"ACCOUNT_OR_GROUP_DENIED":code==503?"PLATFORM_OFFLINE":code==502?"UPSTREAM_UNCONFIRMED":"INVALID_GROUP_TEXT"}};
+    return HttpResponse(code,result);
+  }
   if (is_status) {
     json procs = json::array();
     for (const auto& p : FindWeComProcesses())
@@ -344,11 +367,14 @@ std::string HandleHttp(const std::string& request) {
                        {"version", p.version}});
     std::lock_guard<std::mutex> lock(g_state_mutex);
     return HttpResponse(200, {{"collector_version", wecom::kCollectorVersion},
+                              {"platform",{{"enabled",!platform::origin.empty()},{"online",platform::online==1},
+                                           {"groups",platform::groupCount.load()},{"send_enabled",false}}},
                               {"wecom_processes", procs},
                               {"helper", g_helper_state}});
   }
 
   // POST /api/v1/messages/send
+  if(!platform::origin.empty()) return HttpResponse(501,{{"error","PLATFORM_SEND_UNAVAILABLE"}});
   json cmd;
   try {
     cmd = json::parse(body);
@@ -484,6 +510,7 @@ void InjectAll();
 }  // namespace
 
 int main(int argc, char** argv) {
+  bool no_gui = false;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     auto next = [&]() { return i + 1 < argc ? argv[++i] : ""; };
@@ -492,11 +519,46 @@ int main(int argc, char** argv) {
     else if (arg == "--callback-url") g_cfg.callback_url = next();
     else if (arg == "--helper") g_cfg.helper_path = next();
     else if (arg == "--no-inject") g_cfg.inject = false;
+    else if (arg == "--no-gui") no_gui = true;
     else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
   }
   if (g_cfg.token.empty()) g_cfg.token = RandomToken();
   if (g_cfg.token.empty() || g_cfg.token.find_first_of("\r\n") != std::string::npos ||
       g_cfg.http_port < 1 || g_cfg.http_port > 65535) return 2;
+  // Platform mode only accepts authorized local submissions, independent of the diagnostic pipe.
+  auto backend=platform::env("WECOM_PLATFORM_URL");
+  if (!backend.empty()) {
+    bool valid=false;
+    try { valid=platform::setup(backend); } catch (const json::exception&) {}
+    if (!valid || !g_cfg.callback_url.empty()) {
+      if(!no_gui) MessageBoxW(nullptr,L"请检查平台地址和群映射，平台模式不能同时指定旧回调。",L"平台配置错误",MB_ICONWARNING);
+      return 2;
+    }
+    g_cfg.inject=false;
+    std::thread(HttpServerLoop).detach();
+    while(httpState==0) Sleep(10);
+    if(httpState<0) {
+      if(!no_gui) MessageBoxW(nullptr,L"本地端口不可用，请退出其他采集器或更改端口。",L"平台启动失败",MB_ICONWARNING);
+      return 3;
+    }
+    std::thread sync(platform::loop);
+    int result=0;
+    if(no_gui) { while(g_running) Sleep(1000); }
+    else result=RunGui();
+    g_running=false; platform::wake.notify_all();sync.join();
+    return result;
+  }
+  // 启动时先占用唯一管道，兼容没有单实例锁的旧版，避免覆盖运行中实例的配置。
+  HANDLE firstPipe = CreateCollectorPipe();
+  if (firstPipe == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    std::wstring reason = error == ERROR_PIPE_BUSY
+        ? L"采集器通信管道已被占用（231）。\n请先退出其他版本的 WeCom Reception，再重新启动。\n更换 HTTP 端口不能解决管道冲突。"
+        : L"无法创建本地通信管道，Windows 错误码：" + std::to_wstring(error);
+    if (no_gui) fwprintf(stderr, L"%ls\n", reason.c_str());
+    else MessageBoxW(nullptr, reason.c_str(), L"WeCom Reception · 启动失败", MB_OK | MB_ICONWARNING);
+    return static_cast<int>(error);
+  }
   if (g_cfg.inject && g_cfg.helper_path.empty()) {
     g_cfg.helper_path = ExtractEmbeddedHelper();
     if (g_cfg.helper_path.empty())
@@ -522,12 +584,8 @@ int main(int argc, char** argv) {
   if (!g_cfg.inject) Log("仅监控模式 · 未启动客户端组件");
   if (!g_cfg.callback_url.empty()) callbackWorker = std::thread(CallbackLoop);
 
-  std::thread(PipeServerLoop).detach();
+  std::thread(PipeServerLoop, firstPipe).detach();
   std::thread(HttpServerLoop).detach();
-
-  bool no_gui = false;
-  for (int i = 1; i < argc; ++i)
-    if (std::string(argv[i]) == "--no-gui") no_gui = true;
 
   if (g_cfg.inject) std::thread(InjectAll).detach();
 
