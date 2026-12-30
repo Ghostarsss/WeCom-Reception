@@ -26,14 +26,10 @@ jobs:
         run: |
           $version = "${{ github.ref_name }}"
           if ($version -notmatch '^v') { $version = "dev" }
-          $dir = "WeCom-Reception-$version-win32"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item build/Release/wecom-reception-collector.exe $dir/
-          Copy-Item build/Release/wecom-reception-helper.dll $dir/
-          Copy-Item README.md $dir/
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
-          Get-FileHash "$dir.zip" -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLower())  $dir.zip" } |
+          $exe = "WeCom-Reception-$version-win32.exe"
+          Copy-Item build/Release/wecom-reception-collector.exe $exe
+          Get-FileHash $exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $exe" } |
             Out-File -Encoding ascii SHA256SUMS.txt
 
       - name: Upload artifact
@@ -41,7 +37,7 @@ jobs:
         with:
           name: WeCom-Reception-win32
           path: |
-            *.zip
+            *.exe
             SHA256SUMS.txt
 
       - name: Create release
@@ -49,6 +45,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            *.zip
+            *.exe
             SHA256SUMS.txt
           generate_release_notes: true
