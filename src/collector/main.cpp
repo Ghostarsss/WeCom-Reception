@@ -15,6 +15,7 @@
 #include <wincred.h>
 #include <set>
 #include <ctime>
+#include <memory>
 
 #include <atomic>
 #include <chrono>
@@ -56,6 +57,7 @@ std::condition_variable g_ack_cv;
 std::map<std::string, json> g_acks;
 
 #include "runtime.inc"
+#include "inbox.inc"
 #include "platform.inc"
 std::string ExeDir() {
   char path[MAX_PATH] = {};
@@ -237,6 +239,9 @@ void OnHelperEvent(const json& event) {
         std::string(event.value("profile_found", false) ? "yes" : "no") +
         " hooks_ready=" +
         std::string(event.value("hooks_ready", false) ? "yes" : "no"));
+  } else if (name == wecom::kEventMessageReceived) {
+    json result;
+    if(inbox::add(event,"component",result)!=200) Log("消息格式不完整，未加入收件箱");
   } else if (name == "command.ack") {
     {
       std::lock_guard<std::mutex> lock(g_ack_mutex);
@@ -347,11 +352,24 @@ std::string HandleHttp(const std::string& request) {
   bool is_status = headers.rfind("GET /api/v1/status HTTP/", 0) == 0;
   bool is_send = headers.rfind("POST /api/v1/messages/send HTTP/", 0) == 0;
   bool is_platform = !platform::origin.empty() && headers.rfind("POST /api/v1/platform/messages HTTP/",0)==0;
-  if (!is_status && !is_send && !is_platform)
+  bool receive=headers.rfind("POST /api/v1/messages/receive HTTP/",0)==0;
+  bool historyRequest=headers.rfind("GET /api/v1/messages/history HTTP/",0)==0;
+  if (!is_status && !is_send && !is_platform && !receive && !historyRequest)
     return HttpResponse(404, {{"error", "not found"}});
   if (!Authorized(headers))
     return HttpResponse(401, {{"error", "unauthorized"}});
 
+  if(receive) {
+    json result;
+    auto input=json::parse(body,nullptr,false);
+    if(inbox::add(input,"local",result)!=200) return HttpResponse(400,{{"error","INVALID_MESSAGE"}});
+    return HttpResponse(200,result);
+  }
+  if(historyRequest) {
+    json list=json::array();
+    for(auto& item:inbox::snapshot()) list.push_back(*item);
+    return HttpResponse(200,{{"messages",std::move(list)}});
+  }
   if (is_platform) {
     json result;
     int code=400;
@@ -500,7 +518,7 @@ void PrintUsage() {
       "WeCom-Reception collector %s\n"
       "usage: wecom-reception-collector.exe [--port 18080] [--token <token>]\n"
       "       [--callback-url http://127.0.0.1:8080/wecom/event]\n"
-      "       [--helper <path-to-helper.dll>] [--no-inject]\n",
+      "       [--helper <path-to-helper.dll>] [--no-inject] [--local-only]\n",
       wecom::kCollectorVersion);
 }
 
@@ -511,6 +529,11 @@ void InjectAll();
 
 int main(int argc, char** argv) {
   bool no_gui = false;
+#ifdef RECEPTION_LOCAL_ONLY
+  bool localOnly=true;
+#else
+  bool localOnly=false;
+#endif
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     auto next = [&]() { return i + 1 < argc ? argv[++i] : ""; };
@@ -520,16 +543,17 @@ int main(int argc, char** argv) {
     else if (arg == "--helper") g_cfg.helper_path = next();
     else if (arg == "--no-inject") g_cfg.inject = false;
     else if (arg == "--no-gui") no_gui = true;
+    else if (arg == "--local-only") localOnly=true;
     else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
   }
   if (g_cfg.token.empty()) g_cfg.token = RandomToken();
   if (g_cfg.token.empty() || g_cfg.token.find_first_of("\r\n") != std::string::npos ||
       g_cfg.http_port < 1 || g_cfg.http_port > 65535) return 2;
   // Platform mode only accepts authorized local submissions, independent of the diagnostic pipe.
-  auto backend=platform::env("WECOM_PLATFORM_URL");
-  if (!backend.empty()) {
-    bool valid=false;
-    try { valid=platform::setup(backend); } catch (const json::exception&) {}
+  auto backend=localOnly?std::string():platform::env("WECOM_PLATFORM_URL");
+  if (localOnly || !backend.empty()) {
+    bool valid=localOnly;
+    try { if(!localOnly) valid=platform::setup(backend); } catch (const json::exception&) {}
     if (!valid || !g_cfg.callback_url.empty()) {
       if(!no_gui) MessageBoxW(nullptr,L"请检查平台地址和群映射，平台模式不能同时指定旧回调。",L"平台配置错误",MB_ICONWARNING);
       return 2;
@@ -541,11 +565,13 @@ int main(int argc, char** argv) {
       if(!no_gui) MessageBoxW(nullptr,L"本地端口不可用，请退出其他采集器或更改端口。",L"平台启动失败",MB_ICONWARNING);
       return 3;
     }
-    std::thread sync(platform::loop);
+    std::thread sync;
+    if(!localOnly) sync=std::thread(platform::loop);
+    else {ui::page=10;Log("已开启本地收件箱，不连接后台");}
     int result=0;
     if(no_gui) { while(g_running) Sleep(1000); }
     else result=RunGui();
-    g_running=false; platform::wake.notify_all();sync.join();
+    g_running=false; platform::wake.notify_all();if(sync.joinable()) sync.join();
     return result;
   }
   // 启动时先占用唯一管道，兼容没有单实例锁的旧版，避免覆盖运行中实例的配置。

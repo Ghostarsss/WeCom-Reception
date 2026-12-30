@@ -1,5 +1,16 @@
 # WeCom-Reception
 
+**本地收件箱**：运行 `wecom-reception-collector.exe --local-only` 直接进入「实时消息」，无需 Java、绑定码或企业微信。不会连接平台、加载客户端组件或开启 IPC，不能同时指定回调。点击「插入示例」预览；本机应用可用下方接口提交授权消息。管理界面的「服务概览 → 复制令牌」提供本地 Bearer 凭据。普通启动时也可打开「实时消息」。
+
+- `POST /api/v1/messages/receive`：仅加入本地收件箱，不发送给聊天对象或后台。必填字符串 `msg_id`、`conversation_id`、`conversation_type`（`group` / `direct`）、`sender_id`、`msg_type`，文本必填 `content`（最多 32768 UTF-8 字节）。可附 `account_id`、`conversation_name`、`sender_name`、`timestamp`（Unix 秒）。
+- `GET /api/v1/messages/history`：返回 `messages` 数组，最新在前。两个接口均需 `Authorization: Bearer <令牌>`。按账号、会话、消息 ID 去重，内存仅保留最近 500 条，退出即清空。`source=sample` 为手动示例，非真实聊天。暂停只冻结显示。
+
+```powershell
+$headers=@{Authorization='Bearer '+(Get-Clipboard -Raw).Trim()}
+$message=@{msg_id='test-1';conversation_type='group';conversation_id='g1';conversation_name='测试群';sender_id='u1';sender_name='小林';msg_type='text';content='这条消息只出现在本地收件箱。'}
+Invoke-RestMethod http://127.0.0.1:18080/api/v1/messages/receive -Method Post -Headers $headers -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes(($message | ConvertTo-Json)))
+```
+
 **对接 wechat-message-platform**：见 [平台模式配置与测试](docs/platform.md)。显式设置 `WECOM_PLATFORM_URL` 后改用独立采集端绑定与心跳协议，仅转发由本地授权来源提交的登记群文本，不自动读取企业微信，不代发。未设置则保持原诊断模式。
 
 企业微信消息接收器：连接本机已登录的企业微信 PC 客户端，接收私聊/群聊消息并转发给业务后台，同时提供 HTTP 接口向指定会话（包括群聊）发送消息。

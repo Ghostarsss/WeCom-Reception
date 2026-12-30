@@ -66,6 +66,7 @@ void landscape(Graphics& g,float w) {
   for(float r:{11.f,18.f}) for(float a:{-45.f,135.f}) g.DrawArc(&line,x-r,157-r,2*r,2*r,a,90.f);
   g.Restore(saved);
 }
+#include "inbox_view.inc"
 void draw(Graphics& g,float w,float h) {
   g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
   g.ScaleTransform(scale,scale);g.Clear(paper);buttons.clear();
@@ -73,8 +74,10 @@ void draw(Graphics& g,float w,float h) {
   box(g,{30,15,34,34},10,accent);
   for(int i=0;i<3;i++) box(g,{38.f+7*i,27.f-3*i,4,11.f+3*i},2,white);
   text(g,L"WeCom Reception",{74,0,205,64},18,ink,true);
-  for(int i=0;i<2;i++) button(g,i,{286.f+i*105,14,96,36},i?L"运行日志":L"服务概览",i==page?0xffeaf0ff:white,i==page?accent:muted);
+  for(int id:{0,10,1}) button(g,id,{id==0?274.f:id==10?378.f:482.f,14,96,36},id==0?L"服务概览":id==10?L"实时消息":L"运行日志",id==page?0xffeaf0ff:white,id==page?accent:muted);
   text(g,L"本地采集端   /   v"+wide(wecom::kCollectorVersion),{w-206,0,180,64},13,muted,false,true);
+  if(page==10) drawInbox(g,w,h);
+  else {
   float top=88;
   if(page==0) {
     bool connected; std::string version;
@@ -83,8 +86,8 @@ void draw(Graphics& g,float w,float h) {
     box(g,{30,86,w-60,156},18,0xff203867); landscape(g,w);
     bool bridge=!platform::origin.empty();int state=platform::online.load();
     dot(g,60,116,4,(bridge?state>0:connected)?0xff69f2c4:0xffffc879);
-    text(g,bridge?L"平台模式   /   仅接收本地授权群文本":L"诊断模式   /   消息收发未启用",{72,101,350,30},13,0xffd3e3ff);
-    text(g,bridge?(state>0?L"Java 消息平台已连接":state<0?L"平台连接异常":L"正在连接消息平台"):connected?L"客户端组件已连接":processes.empty()?L"等待企业微信启动":L"等待组件连接",{54,132,390,48},27,white,true);
+    text(g,bridge?L"平台模式   /   仅接收本地授权群文本":L"本地收件箱可用   /   未启用企微自动收发",{72,101,350,30},13,0xffd3e3ff);
+    text(g,bridge?(state>0?L"Java 消息平台已连接":state<0?L"平台连接异常":L"正在连接消息平台"):connected?L"客户端组件已连接":!g_cfg.inject?L"本地收件箱":processes.empty()?L"等待企业微信启动":L"等待组件连接",{54,132,390,48},27,white,true);
     button(g,2,{56,189,112,34},L"刷新状态",white,0xff234483);
     if(g_cfg.inject && !connected) button(g,3,{180,189,112,34},L"重新连接",0xff365389,white);
     float cw=(w-92)/3;
@@ -138,12 +141,13 @@ void draw(Graphics& g,float w,float h) {
     float track=h-top-94;
     box(g,{w-42,top+60+track*scroll/list.size(),4,track*capacity/list.size()},2,0xffbac8dc);
   }
+  }
   if(GetTickCount64()<expires) {
     box(g,{w/2-118,h-84,236,42},10,ink);text(g,feedback,{w/2-118,h-84,236,42},14,white,false,true);
   }
 }
-bool copyToken(HWND hwnd) {
-  auto token=wide(g_cfg.token);size_t bytes=(token.size()+1)*sizeof(wchar_t);
+bool copyText(HWND hwnd,const std::wstring& token) {
+  size_t bytes=(token.size()+1)*sizeof(wchar_t);
   HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);if(!mem) return false;
   void* ptr=GlobalLock(mem);if(!ptr){GlobalFree(mem);return false;}
   memcpy(ptr,token.c_str(),bytes); GlobalUnlock(mem);
@@ -173,15 +177,45 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
       int next=hit(lp);SetCursor(LoadCursor(nullptr,next<0?IDC_ARROW:IDC_HAND));
       if(next!=hover){hover=next;InvalidateRect(hwnd,nullptr,FALSE);}return 0;
     }
-    case WM_MOUSEWHEEL: if(page){scroll-=GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*3;InvalidateRect(hwnd,nullptr,FALSE);}return 0;
+    case WM_MOUSEWHEEL: {
+      int steps=GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;
+      if(page==10) {
+        POINT cursor{short(LOWORD(lp)),short(HIWORD(lp))};ScreenToClient(hwnd,&cursor);
+        if(cursor.x/scale<divider) {firstRow-=steps*2;if(!selected) bodyOffset=0;}
+        else {if(!selected && !displayed.empty()) selected=displayed.front();bodyOffset-=steps*60;}
+      } else if(page==1) scroll-=steps*3;
+      InvalidateRect(hwnd,nullptr,FALSE);return 0;
+    }
     case WM_LBUTTONUP: {
       feedback.clear();
-      switch(hit(lp)) {
+      int action=hit(lp);
+      if(action>=100 && action-100<(int)displayed.size()) {
+        auto item=displayed[action-100];selected=selected==item?nullptr:item;bodyOffset=0;
+      }
+      switch(action) {
         case 0: page=0;paused=false;scroll=0;break;
         case 1: page=1;scroll=0;break;
         case 2: feedback=L"状态已刷新";break;
         case 3: if(g_cfg.inject){std::thread(InjectAll).detach();feedback=L"正在尝试重新连接";}break;
-        case 4: feedback=copyToken(hwnd)?L"令牌已复制到剪贴板":L"复制失败，请重试";break;
+        case 4: feedback=copyText(hwnd,wide(g_cfg.token))?L"令牌已复制到剪贴板":L"复制失败，请重试";break;
+        case 10: page=10;paused=false;break;
+        case 11: case 12: case 13: filter=action-11;selected.reset();firstRow=bodyOffset=0;break;
+        case 14: frozen=!frozen;break;
+        case 15: {
+          json result;
+          inbox::add({{"msg_id",RandomToken().substr(0,12)},{"conversation_type",filter==2?"direct":"group"},
+                      {"conversation_id","sample"},{"conversation_name",filter==2?"示例联系人":"示例交流群"},
+                      {"sender_id","example"},{"sender_name","示例用户"},{"msg_type","text"},
+                      {"content","你好，这是一条本地示例消息。\n你可以在这里查看完整正文、复制内容，或筛选群聊和私聊。"}},"sample",result);
+          frozen=false;selected.reset();firstRow=bodyOffset=0;break;
+        }
+        case 16: if(MessageBoxW(hwnd,L"清空本地全部消息（包括未显示的分类）？不会删除企业微信中的消息。",L"清空消息",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES) {
+          inbox::clear();visibleMessages.clear();displayed.clear();selected.reset();firstRow=bodyOffset=0;
+        }break;
+        case 17: if(selected || !displayed.empty()) {
+          auto content=field(*(selected?selected:displayed.front()),"content");
+          feedback=content.empty()?L"没有文本正文":copyText(hwnd,content)?L"正文已复制":L"复制失败";
+        }break;
         case 6: warnings=!warnings;scroll=0;break;
         case 7: paused=!paused;break;
         case 8: { std::lock_guard<std::mutex> lock(logMutex);history.clear();rows.clear();scroll=0;break; }
