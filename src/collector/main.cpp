@@ -413,6 +413,29 @@ void HttpServerLoop() {
   WSACleanup();
 }
 
+// helper.dll 已作为资源嵌入本 exe：释放到临时目录后注入，发布物单文件。
+std::string ExtractEmbeddedHelper() {
+  HRSRC res = FindResourceA(nullptr, MAKEINTRESOURCEA(101), RT_RCDATA);
+  if (!res) return {};
+  HGLOBAL loaded = LoadResource(nullptr, res);
+  DWORD size = SizeofResource(nullptr, res);
+  const void* data = loaded ? LockResource(loaded) : nullptr;
+  if (!data || size == 0) return {};
+
+  char temp[MAX_PATH] = {};
+  if (!GetTempPathA(MAX_PATH, temp)) return {};
+  std::string dir = std::string(temp) + "wecom-reception";
+  CreateDirectoryA(dir.c_str(), nullptr);
+  std::string path = dir + "\\wecom-reception-helper.dll";
+  HANDLE f = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return {};
+  DWORD written = 0;
+  BOOL ok = WriteFile(f, data, size, &written, nullptr);
+  CloseHandle(f);
+  return ok && written == size ? path : std::string();
+}
+
 void PrintUsage() {
   printf(
       "WeCom-Reception collector %s\n"
@@ -437,8 +460,11 @@ int main(int argc, char** argv) {
     else if (arg == "--help" || arg == "-h") { PrintUsage(); return 0; }
   }
   if (g_cfg.token.empty()) g_cfg.token = RandomToken();
-  if (g_cfg.helper_path.empty())
-    g_cfg.helper_path = ExeDir() + "\\wecom-reception-helper.dll";
+  if (g_cfg.helper_path.empty()) {
+    g_cfg.helper_path = ExtractEmbeddedHelper();
+    if (g_cfg.helper_path.empty())
+      g_cfg.helper_path = ExeDir() + "\\wecom-reception-helper.dll";
+  }
 
   // 令牌写到 helper 同目录，helper 注入后读取并在 hello 中回传校验
   {
