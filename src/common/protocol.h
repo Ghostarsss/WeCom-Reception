@@ -7,7 +7,7 @@ namespace wecom {
 
 inline constexpr const char* kPipeName = "\\\\.\\pipe\\wecom-reception";
 inline constexpr const char* kTokenFileName = "wecom-reception.token";
-inline constexpr const char* kCollectorVersion = "0.1.1";
+inline constexpr const char* kCollectorVersion = "0.1.2";
 
 // helper -> collector 事件
 inline constexpr const char* kEventHelperHello = "helper.hello";
