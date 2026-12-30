@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/protocol.h"
+#include "helper_embedded.h"
 
 using json = nlohmann::json;
 
@@ -413,14 +414,11 @@ void HttpServerLoop() {
   WSACleanup();
 }
 
-// helper.dll 已作为资源嵌入本 exe：释放到临时目录后注入，发布物单文件。
+// helper.dll 已嵌入本 exe：释放到临时目录后注入，发布物单文件。
 std::string ExtractEmbeddedHelper() {
-  HRSRC res = FindResourceA(nullptr, MAKEINTRESOURCEA(101), RT_RCDATA);
-  if (!res) return {};
-  HGLOBAL loaded = LoadResource(nullptr, res);
-  DWORD size = SizeofResource(nullptr, res);
-  const void* data = loaded ? LockResource(loaded) : nullptr;
-  if (!data || size == 0) return {};
+  const void* data = kEmbeddedHelperDll;
+  DWORD size = kEmbeddedHelperDllSize;
+  if (size == 0) return {};
 
   char temp[MAX_PATH] = {};
   if (!GetTempPathA(MAX_PATH, temp)) return {};
