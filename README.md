@@ -4,7 +4,7 @@
 
 定位与 WeChat-Reception 对应：采集端只负责连接客户端、收发消息和提供接口，业务逻辑（入库、AI 回复、审核）放在 Java 后台一侧。
 
-## 当前状态（v0.1.0，开发中）
+## 当前状态（v0.1.1，开发中）
 
 - 目标企业微信版本：**5.0.16.6016**（当前最新版，32 位客户端）。
 - 已完成：采集端 exe（进程检测、DLL 注入、IPC 管道、HTTP 接口、事件回调）、注入端 helper.dll 框架（连接校验、模块枚举诊断、版本档案、指令 ack）。
@@ -37,7 +37,7 @@ C++17 + CMake，Win32 构建（企业微信客户端为 32 位），静态链接
 ## 使用
 
 1. 先启动企业微信并登录。
-2. 运行 `wecom-reception-collector.exe`（与 helper.dll 放同一目录），它会自动检测 WXWork.exe 并注入。
+2. 运行下载的单个 exe（helper.dll 已嵌入其中，运行时自动释放），它会自动检测 WXWork.exe 并注入。
 3. 控制台会打印令牌与 helper 连接状态；`GET http://127.0.0.1:18080/api/v1/status`（带 `Authorization: Bearer <令牌>`）可查状态。
 4. 发送：`POST http://127.0.0.1:18080/api/v1/messages/send`，参数见 `docs/protocol.md`。
 5. 可选参数：`--port`、`--token`、`--callback-url http://127.0.0.1:8080/wecom/event`、`--helper <dll路径>`、`--no-inject`。
@@ -51,7 +51,7 @@ cmake -S . -B build -A Win32
 cmake --build build --config Release
 ```
 
-打 `v*` 标签后 GitHub Actions 自动构建 Win32 exe/dll 并发布 Release（zip + SHA256SUMS.txt）。
+打 `v*` 标签后 GitHub Actions 自动构建并发布 Release（单个 exe + SHA256SUMS.txt）。
 
 ## 许可证
 

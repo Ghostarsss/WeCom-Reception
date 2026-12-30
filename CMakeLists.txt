@@ -19,16 +19,24 @@ FetchContent_Declare(nlohmann_json
   URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
 FetchContent_MakeAvailable(minhook nlohmann_json)
 
-# 采集端：Windows exe，负责注入管理、IPC、HTTP 接口
-add_executable(wecom-reception-collector
-  src/collector/main.cpp)
-target_include_directories(wecom-reception-collector PRIVATE src)
-target_link_libraries(wecom-reception-collector PRIVATE
-  nlohmann_json::nlohmann_json version winhttp ws2_32)
-
 # 注入端：helper.dll，运行在企业微信进程内
 add_library(wecom-reception-helper SHARED
   src/helper/dllmain.cpp)
 target_include_directories(wecom-reception-helper PRIVATE src)
 target_link_libraries(wecom-reception-helper PRIVATE
   minhook nlohmann_json::nlohmann_json psapi version)
+
+# 把 helper.dll 作为资源嵌入采集端 exe，运行时释放到临时目录再注入，
+# 这样发布物就是单个 exe，不需要 zip 里 exe+dll 两个文件。
+file(GENERATE
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/helper_resource.rc"
+  CONTENT "101 RCDATA \"$<TARGET_FILE:wecom-reception-helper>\"\n")
+
+# 采集端：Windows exe，负责注入管理、IPC、HTTP 接口
+add_executable(wecom-reception-collector
+  src/collector/main.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/helper_resource.rc")
+add_dependencies(wecom-reception-collector wecom-reception-helper)
+target_include_directories(wecom-reception-collector PRIVATE src)
+target_link_libraries(wecom-reception-collector PRIVATE
+  nlohmann_json::nlohmann_json version winhttp ws2_32)
