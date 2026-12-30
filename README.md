@@ -1,0 +1,58 @@
+# WeCom-Reception
+
+企业微信消息接收器：连接本机已登录的企业微信 PC 客户端，接收私聊/群聊消息并转发给业务后台，同时提供 HTTP 接口向指定会话（包括群聊）发送消息。
+
+定位与 WeChat-Reception 对应：采集端只负责连接客户端、收发消息和提供接口，业务逻辑（入库、AI 回复、审核）放在 Java 后台一侧。
+
+## 当前状态（v0.1.0，开发中）
+
+- 目标企业微信版本：**5.0.16.6016**（当前最新版，32 位客户端）。
+- 已完成：采集端 exe（进程检测、DLL 注入、IPC 管道、HTTP 接口、事件回调）、注入端 helper.dll 框架（连接校验、模块枚举诊断、版本档案、指令 ack）。
+- **尚未完成：5.0.16.6016 的收/发 Hook 点定位。** 当前版本注入后为诊断模式，能回传企微版本与模块清单；发送接口会明确返回 `PROFILE_HOOK_NOT_READY`，不会假装发送成功。Hook 点需在 Windows 真机上侦察定位并通过全模块回归后启用。
+
+## 技术选型
+
+C++17 + CMake，Win32 构建（企业微信客户端为 32 位），静态链接 CRT：单 exe + 单 dll 分发，无运行库依赖，内存占用小。Hook 库用 MinHook，JSON 用 nlohmann/json，均由 CMake 拉取，不 vendoring 第三方代码。
+
+## 设计原则
+
+- 只操作本机已登录、本人有权使用的企业微信账号，不破解认证、不绕过访问控制。
+- 按企业微信精确版本做适配档案；未知版本直接拒绝启用 Hook，绝不猜地址硬连。
+- 适配改动连带回归全部模块：连接、登录状态、接收（文本/图片/语音/视频/文件/表情/链接）、发送（文本/@/图片/文件）、联系人与群列表、发送回执。
+- 采集端与后台之间用带令牌的本地 HTTP 接口，事件带消息 ID 可去重，发送带请求 ID 可对账。
+
+## 架构
+
+```
+企业微信 PC 客户端 (WXWork.exe, 32 位)
+  └─ wecom-reception-helper.dll（注入，版本档案决定 Hook 点）
+        │  命名管道 IPC（令牌校验，行分隔 JSON，指令带 request_id 回 ack）
+  wecom-reception-collector.exe（采集端）
+        │  HTTP 127.0.0.1：状态查询 / 发送接口 / 事件回调推送
+  Java 后台
+```
+
+详细设计见 `docs/architecture.md`，接口协议见 `docs/protocol.md`，实施计划见 `docs/roadmap.md`。
+
+## 使用
+
+1. 先启动企业微信并登录。
+2. 运行 `wecom-reception-collector.exe`（与 helper.dll 放同一目录），它会自动检测 WXWork.exe 并注入。
+3. 控制台会打印令牌与 helper 连接状态；`GET http://127.0.0.1:18080/api/v1/status`（带 `Authorization: Bearer <令牌>`）可查状态。
+4. 发送：`POST http://127.0.0.1:18080/api/v1/messages/send`，参数见 `docs/protocol.md`。
+5. 可选参数：`--port`、`--token`、`--callback-url http://127.0.0.1:8080/wecom/event`、`--helper <dll路径>`、`--no-inject`。
+
+## 构建
+
+Windows + Visual Studio 2022 + CMake：
+
+```powershell
+cmake -S . -B build -A Win32
+cmake --build build --config Release
+```
+
+打 `v*` 标签后 GitHub Actions 自动构建 Win32 exe/dll 并发布 Release（zip + SHA256SUMS.txt）。
+
+## 许可证
+
+MIT。MinHook 为 BSD 许可证、nlohmann/json 为 MIT 许可证，构建时由 CMake 拉取。
