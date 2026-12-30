@@ -19,7 +19,7 @@ Invoke-RestMethod http://127.0.0.1:18080/api/v1/messages/receive -Method Post -H
 
 定位与 WeChat-Reception 对应：采集端只负责连接客户端、收发消息和提供接口，业务逻辑（入库、AI 回复、审核）放在 Java 后台一侧。
 
-## 当前状态（v0.1.6，开发中）
+## 当前状态（v0.1.7，开发中）
 
 - 目标企业微信版本：**5.0.16.6016**（当前最新版，32 位客户端）。
 - 已完成：采集端 exe（进程检测、DLL 注入、IPC 管道、HTTP 接口、事件回调）、注入端 helper.dll 框架（连接校验、模块枚举诊断、版本档案、指令 ack）。
