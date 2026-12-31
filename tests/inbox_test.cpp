@@ -12,7 +12,8 @@ json mock(int port,const json& request) {
   if(op==1002) data={{"user_id","me"}};
   else if(op==2002) {
     auto page=request.at("page_num").get<int>();
-    data={{"total_page",2},{"list",json::array({json{{"chat_room_id","R:"+std::to_string(page)},{"nick_name","测试群"}}})}};
+    json nick=page==1?json{{"utf8","测试群"}}:json{{"hex",""}};
+    data={{"total_page",2},{"list",json::array({json{{"chat_room_id","R:"+std::to_string(page)},{"nick_name",nick}}})}};
   } else if(op==3000) {
     assert(request.at("user_id")=="R:2" && request.at("msg")=="测试文本");++sends;
   } else {
@@ -24,7 +25,20 @@ json mock(int port,const json& request) {
   }
   return {{"errno",0},{"data",data}};
 }
-int main() {
+int wmain(int argc,wchar_t** argv) {
+  if(argc==3 && std::wstring(argv[1])==L"--zip-copy") {
+    auto copy=bjx::zipCopy(argv[2]);return copy.empty()?5:0;
+  }
+  if(argc==2 && std::wstring(argv[1])==L"--check-instance") {
+    SetConsoleOutputCP(CP_UTF8);
+    int p=bjx::instancePort();printf("candidate=%d\n",p);
+    if(!p) return 2;
+    try {
+      auto d=bjx::load(p);if(d.who.empty() || d.groups.empty()) return 3;
+      printf("loaded groups=%zu\n",d.groups.size());return 0;
+    } catch(const bjx::Failure& e) {puts(ui::actions::utf8(e.message).c_str());return 4;}
+      catch(const json::exception& e) {printf("JSON error %d\n",e.id);return 6;}
+  }
   g_cfg.token="local";
   const std::string prefix="POST /api/v1/messages/receive HTTP/1.1\r\nAuthorization: Bearer local\r\n\r\n";
   json m={{"msg_id","1"},{"sender_id","测试"},{"conversation_id","group"},{"conversation_type","group"},{"msg_type","text"},{"content","你好\n第二行"}};
@@ -67,6 +81,7 @@ int main() {
     assert(HandleHttp(hook+"not-json").find("400")!=std::string::npos);
     assert(bjx::rejected==3);inbox::clear();
     auto d=bjx::load(8989,mock);assert(d.groups.size()==2);
+    assert(d.groups[0].name=="测试群" && d.groups[1].name=="未命名群");
     bjx::sendText(d,1,"测试文本",mock);assert(sends==1);
     d.who="changed";
     try {bjx::sendText(d,0,"禁止发送",mock);assert(false);}catch(const bjx::Failure&){}

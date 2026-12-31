@@ -1,3 +1,6 @@
 build/
 research/
 *.token
+__pycache__/
+*.pem
+*.sqlite3*

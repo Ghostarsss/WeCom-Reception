@@ -76,7 +76,8 @@ void draw(Graphics& g,float w,float h) {
   for(int i=0;i<3;i++) box(g,{38.f+7*i,27.f-3*i,4,11.f+3*i},2,white);
   text(g,L"WeCom Reception",{74,0,205,64},18,ink,true);
   for(int id:{0,10,1}) button(g,id,{id==0?274.f:id==10?378.f:482.f,14,96,36},id==0?L"服务概览":id==10?L"实时消息":L"运行日志",id==page?0xffeaf0ff:white,id==page?accent:muted);
-  button(g,19,{w-182,14,150,36},actions::job.valid()?L"处理中…":L"发送群消息",accent,white);
+  button(g,22,{w-232,14,96,36},L"会话存档",0xffeaf0ff,accent);
+  button(g,19,{w-128,14,108,36},actions::job.valid()?L"处理中…":L"发送群消息",accent,white);
   if(page==10) drawInbox(g,w,h);
   else {
   float top=88;
@@ -202,6 +203,15 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case 10: page=10;paused=false;break;
         case 11: case 12: case 13: filter=action-11;selected.reset();firstRow=bodyOffset=0;break;
         case 14: frozen=!frozen;break;
+        case 22: {
+          wchar_t path[MAX_PATH]{};
+          auto len=GetModuleFileNameW(nullptr,path,MAX_PATH);
+          std::wstring exe(path,len);
+          exe=exe.substr(0,exe.find_last_of(L"\\")+1)+L"WeCom-Archive.exe";
+          if(!len || len>=MAX_PATH || reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",exe.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            MessageBoxW(hwnd,L"请将发行包中的 WeCom-Archive.exe 放在采集器同一目录，也可以直接双击它。",L"会话存档",MB_ICONINFORMATION);
+          break;
+        }
         case 19: actions::show(hwnd);break;
         case 20: case 21: actions::media(hwnd,selected?selected:displayed.empty()?nullptr:displayed.front(),action==21);break;
         case 18: {

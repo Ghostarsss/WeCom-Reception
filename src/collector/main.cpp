@@ -11,6 +11,8 @@
 #include <charconv>
 #include <windows.h>
 #include <tlhelp32.h>
+#include <iphlpapi.h>
+#pragma comment(lib,"iphlpapi.lib")
 #include <winhttp.h>
 #include <wincred.h>
 #include <set>

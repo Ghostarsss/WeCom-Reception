@@ -1,7 +1,30 @@
 namespace bjx {
 namespace fs=std::filesystem;
+#include "zip_names.inc"
 struct Failure {std::wstring message;};
 using Transport=json(*)(int,const json&);
+// Inspect local listener metadata only. Never try requests against a range of ports.
+int instancePort() {
+  DWORD size=0;
+  if(GetExtendedTcpTable(nullptr,&size,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0)!=ERROR_INSUFFICIENT_BUFFER) return 0;
+  std::vector<BYTE> storage(size);
+  if(GetExtendedTcpTable(storage.data(),&size,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0)!=NO_ERROR) return 0;
+  auto table=reinterpret_cast<PMIB_TCPTABLE_OWNER_PID>(storage.data());
+  int candidate=0;
+  for(DWORD i=0;i<table->dwNumEntries;++i) {
+    const auto& row=table->table[i];int p=ntohs((u_short)row.dwLocalPort);
+    if(row.dwLocalAddr!=htonl(INADDR_LOOPBACK) || p<1025 || p>10000 || p==g_cfg.http_port) continue;
+    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,row.dwOwningPid);
+    if(!process) continue;
+    wchar_t path[MAX_PATH]{};DWORD count=MAX_PATH;
+    BOOL ok=QueryFullProcessImageNameW(process,0,path,&count);CloseHandle(process);
+    const auto name=wcsrchr(path,L'\\');
+    if(!ok || !name || _wcsicmp(name+1,L"WXWork.exe")) continue;
+    if(candidate && candidate!=p) return 0;
+    candidate=p;
+  }
+  return candidate;
+}
 json post(int port,const json& body) {
   if(port<1025 || port>10000 || port==g_cfg.http_port) throw Failure{L"请核对北极熊实例端口（1025–10000）"};
   platform::Internet session{WinHttpOpen(L"WeCom-Reception",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0)};
@@ -11,19 +34,26 @@ json post(int port,const json& body) {
   platform::Internet req{WinHttpOpenRequest(conn.h,L"POST",L"/api",nullptr,nullptr,nullptr,0)};
   DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER,status=0,len=sizeof(status);
   auto bytes=body.dump(); DWORD n=(DWORD)bytes.size();
-  if(!req.h || !WinHttpSetOption(req.h,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy)) ||
-     !WinHttpSendRequest(req.h,L"Content-Type: application/json; charset=utf-8\r\n",-1,bytes.data(),n,n,0) ||
-     !WinHttpReceiveResponse(req.h,nullptr) || !WinHttpQueryHeaders(req.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&status,&len,nullptr))
-    throw Failure{L"未收到响应，请检查实例端口或登录状态"};
-  if(status!=200) throw Failure{L"北极熊 HTTP 状态："+std::to_wstring(status)};
+  auto label=L"端口 "+std::to_wstring(port)+L" · 接口 "+std::to_wstring(number(body,"type"))+L"：";
+  auto fail=[&](const wchar_t* stage,DWORD error) {
+    if(error==ERROR_WINHTTP_CANNOT_CONNECT) throw Failure{label+L"连接失败，请在「发送群消息」核对企微管理中的 HTTP 端口"};
+    throw Failure{label+stage+(error==ERROR_WINHTTP_TIMEOUT?L"超时":L"失败")+L"（"+std::to_wstring(error)+L"）"};
+  };
+  if(!req.h || !WinHttpSetOption(req.h,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy))) fail(L"创建请求",GetLastError());
+  if(!WinHttpSendRequest(req.h,L"Content-Type: application/json; charset=utf-8\r\n",-1,bytes.data(),n,n,0)) fail(L"提交请求",GetLastError());
+  if(!WinHttpReceiveResponse(req.h,nullptr)) fail(L"等待响应",GetLastError());
+  if(!WinHttpQueryHeaders(req.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&status,&len,nullptr)) fail(L"读取状态",GetLastError());
+  if(status!=200) throw Failure{label+L"HTTP "+std::to_wstring(status)};
   std::string response; char buffer[8192];
   for(;;) {
     DWORD read=0;
-    if(!WinHttpReadData(req.h,buffer,sizeof(buffer),&read)) throw Failure{L"读取响应失败"};
+    if(!WinHttpReadData(req.h,buffer,sizeof(buffer),&read)) fail(L"读取响应",GetLastError());
     if(!read) break;
     response.append(buffer,read);if(response.size()>4194304) throw Failure{L"响应过大"};
   }
-  return json::parse(response);
+  auto result=json::parse(response,nullptr,false);
+  if(result.is_discarded()) throw Failure{label+L"响应不是有效 JSON，请核对实例端口"};
+  return result;
 }
 json checked(const json& r) {
   if(!r.is_object()) throw Failure{L"无法确认接口结果"};
@@ -53,9 +83,16 @@ Directory load(int port,Transport call=post) {
     auto& list=data.at("list");if(!list.is_array()) throw Failure{L"群列表格式异常"};
     auto start=seen.size();
     for(auto& group:list) {
-      auto key=id(group,"chat_room_id");auto name=id(group,"nick_name");
+      auto key=id(group,"chat_room_id");std::string name;
+      auto nick=group.find("nick_name");
+      if(nick!=group.end()) {
+        const json* value=&*nick;
+        if(value->is_object() && value->contains("utf8")) value=&value->at("utf8");
+        if(value->is_string()) name=value->get<std::string>();
+      }
+      if(name.size()>1024 || name.find_first_of("\r\n\t\0",0,4)!=name.npos) name.clear();
       if(key.empty() || key.size()>256 || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@.:-")!=key.npos) continue;
-      if(seen.insert(key).second) result.groups.push_back({key,name.empty()?key:name});
+      if(seen.insert(key).second) result.groups.push_back({key,name.empty()?"未命名群":name});
     }
     auto pages=number(data,"total_page");
     if(list.empty() || seen.size()==start || (pages>=0?page>=pages:list.size()<50)) break;
