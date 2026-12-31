@@ -1,0 +1,24 @@
+[Unit]
+Description=WeCom group archive poller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wecom-archive
+Group=wecom-archive
+WorkingDirectory=/opt/wecom-archive
+StateDirectory=wecom-archive
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/wecom-archive/.venv/bin/python -B -m archive.server --data /var/lib/wecom-archive --key-file /etc/wecom-archive/storage.key run
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=60
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
